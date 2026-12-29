@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#131b18">
+  <title>Editor mod</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="rom.js"></script>
+  <script defer src="pack.js"></script>
+  <script defer src="editor.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">⌘</span><strong>Editor mod</strong></div>
+    <div class="top-actions">
+      <span id="rom-title" class="rom-title"></span>
+      <button id="open-rom" type="button" class="button secondary">Apri ROM</button>
+      <input id="rom-file" type="file" hidden>
+    </div>
+  </header>
+
+  <main>
+    <section id="welcome" class="welcome">
+      <div class="welcome-panel">
+        <div class="empty-art" aria-hidden="true"><i></i><i></i><i></i></div>
+        <h1>Apri una ROM per iniziare</h1>
+        <p>Seleziona un file .nds di Pokémon Nero 2 o Bianco 2 per esplorare la mappa e spostare i personaggi.</p>
+        <button id="welcome-open" type="button" class="button primary">Scegli ROM</button>
+        <p class="note">Il file viene letto sul dispositivo e resta intatto.</p>
+      </div>
+    </section>
+
+    <section id="workspace" class="workspace" hidden>
+      <section class="map-panel" aria-label="Mappa della zona">
+        <header class="map-header">
+          <div class="zone-picker">
+            <label for="zone">Mappa</label>
+            <select id="zone"></select>
+          </div>
+          <div class="map-controls">
+            <button type="button" id="zoom-out" aria-label="Riduci lo zoom" title="Riduci lo zoom">−</button>
+            <button type="button" id="zoom-in" aria-label="Aumenta lo zoom" title="Aumenta lo zoom">+</button>
+            <button type="button" id="map-fit" aria-label="Inquadra mappa" title="Inquadra mappa">Adatta</button>
+          </div>
+        </header>
+        <div class="board">
+          <canvas id="map" aria-label="Griglia della mappa. Usa la lista e le frecce per spostare un personaggio con la tastiera."></canvas>
+          <span id="map-message" class="map-message" hidden></span>
+        </div>
+        <footer class="map-footer">
+          <div class="legend">
+            <span><i class="swatch walk"></i>Calpestabile</span>
+            <span><i class="swatch block"></i>Ostacolo</span>
+            <span><i class="swatch water"></i>Acqua</span>
+            <span><i class="swatch warp"></i>Passaggio</span>
+          </div>
+          <span id="hover-coordinates"></span>
+        </footer>
+      </section>
+
+      <aside class="inspector">
+        <section class="card">
+          <div class="section-title"><h2>Personaggi</h2><span id="actor-count" class="counter"></span></div>
+          <p class="hint">Scegli un personaggio. Trascinalo oppure tocca una casella libera.</p>
+          <div id="actors" class="actor-list" role="group" aria-label="Personaggi della zona"></div>
+          <div id="selection" class="selection" hidden>
+            <div class="section-title">
+              <strong id="actor-title"></strong>
+              <button type="button" id="revert" class="text-button">Ripristina</button>
+            </div>
+            <div class="position" id="actor-position"></div>
+            <div id="move-controls" class="move-controls" role="group" aria-label="Sposta di una casella">
+              <button type="button" data-dx="-1" data-dz="0" aria-label="Sposta a sinistra">←</button>
+              <button type="button" data-dx="0" data-dz="-1" aria-label="Sposta in alto">↑</button>
+              <button type="button" data-dx="0" data-dz="1" aria-label="Sposta in basso">↓</button>
+              <button type="button" data-dx="1" data-dz="0" aria-label="Sposta a destra">→</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card export">
+          <div class="section-title"><h2>Pacchetto mod</h2><span id="change-count" class="counter">0</span></div>
+          <label for="mod-name">Nome del pacchetto</label>
+          <input type="text" id="mod-name" value="Spostamenti NPC" maxlength="64">
+          <button type="button" id="export" class="button primary" disabled>Esporta .nnmod</button>
+        </section>
+      </aside>
+    </section>
+  </main>
+
+  <div id="feedback" class="feedback" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
