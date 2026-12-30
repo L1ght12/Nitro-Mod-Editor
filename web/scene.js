@@ -160,8 +160,6 @@ const MapScene = (() => {
     const collisionTextures = [];
     const collisionsShown = { value: 0 };
     const objects = new THREE.Group();
-    const propsInScene = [];
-    const anchors = [];
     const models = new Map();
     const propModel = id => {
       if (!models.has(id)) {
@@ -174,39 +172,17 @@ const MapScene = (() => {
       }
       return models.get(id);
     };
-    function modelPart(object, x = 0, y = 0, z = 0) {
-      const part = object.clone(true);
-      part.position.set(x, y, z);
-      part.scale.setScalar(1 / tile);
-      return part;
-    }
-    function place(object, prop, anchor) {
-      const root = new THREE.Group();
-      root.position.set(anchor.x, anchor.y, anchor.z);
-      root.add(modelPart(object));
-      root.children[0].rotation.y = prop.rotation;
-      const definition = propDefinitions.get(prop.id);
-      if (definition && definition.doorId !== 0xffff) {
-        const door = propModel(definition.doorId);
-        if (door) {
-          const part = modelPart(door, definition.doorX, definition.doorY, definition.doorZ);
-          part.rotation.y = prop.rotation;
-          root.add(part);
-        }
-      }
-      root.userData.propIndex = propsInScene.length;
-      objects.add(root);
-      anchor.root = root;
-      propsInScene.push(anchor);
+    function place(object, x, y, z, rotation) {
+      const prop = object.clone(true);
+      prop.position.set(x, y, z);
+      prop.rotation.y = rotation;
+      prop.scale.setScalar(1 / tile);
+      objects.add(prop);
     }
     let firstChunkError;
     for (const chunk of source.chunks) {
       try {
         const { data, props } = unpackChunk(chunk.data);
-        const chunkAnchors = props.map(prop => ({
-          model: prop.id, x: chunk.x + 16 + prop.x, y: prop.y, z: chunk.z + 16 + prop.z
-        }));
-        anchors.push(...chunkAnchors);
         const ground = Nitro3D.model(data, tex);
         if (!ground.children.length) throw new Error("Blocco senza geometrie.");
         if (ground.userData.unboundTextures) issues.add("alcune texture del terreno");
@@ -218,11 +194,17 @@ const MapScene = (() => {
           if (!mesh.userData.groundShadow) addGrid(mesh.material, mask, chunk, collisionsShown);
         }
         map.add(ground);
-        for (const [index, prop] of props.entries()) {
+        for (const prop of props) {
           const object = propModel(prop.id);
           if (!object?.children.length) { issues.add("alcuni edifici e oggetti"); continue; }
           if (object.userData.unboundTextures) issues.add("alcune texture degli edifici");
-          place(object, prop, chunkAnchors[index]);
+          const x = chunk.x + 16 + prop.x, z = chunk.z + 16 + prop.z;
+          place(object, x, prop.y, z, prop.rotation);
+          const definition = propDefinitions.get(prop.id);
+          if (definition && definition.doorId !== 0xffff) {
+            const door = propModel(definition.doorId);
+            if (door) place(door, x + definition.doorX, prop.y + definition.doorY, z + definition.doorZ, prop.rotation);
+          }
         }
       } catch (error) {
         firstChunkError ??= `Blocco X ${chunk.x}, Z ${chunk.z}. ${error.message}`;
@@ -233,8 +215,6 @@ const MapScene = (() => {
     if (!map.children.length) {
       throw new Error(firstChunkError || "Nessun blocco di Alisopoli contiene un modello leggibile.");
     }
-    const collisions = PropCollisions.link(zone.chunks, anchors, Rom.chunkSize);
-    for (const [index, anchor] of anchors.entries()) anchor.collision = collisions[index];
 
     const actors = new Map();
     let spriteCount = 0;
@@ -278,18 +258,7 @@ const MapScene = (() => {
         new THREE.Vector3(.48, 0, .48), new THREE.Vector3(.48, 0, -.48)
       ]), new THREE.LineBasicMaterial({ color: "#ecffc6" })
     );
-    const tileGeometry = new THREE.PlaneGeometry(.98, .98).rotateX(-Math.PI / 2);
-    const tileMaterial = new THREE.MeshBasicMaterial({
-      color: "#ffc370", transparent: true, opacity: .48, depthTest: false, depthWrite: false, side: THREE.DoubleSide
-    });
-    const maxLinkedTiles = Math.max(1, ...propsInScene.map(prop => prop.collision.cells.length));
-    const objectTiles = new THREE.InstancedMesh(tileGeometry, tileMaterial, maxLinkedTiles);
-    objectTiles.count = 0;
-    objectTiles.frustumCulled = false;
-    objectTiles.renderOrder = 10;
-    scene.add(selection, objectTiles);
-    scene.updateMatrixWorld(true);
-    const objectTileMatrix = new THREE.Matrix4();
+    scene.add(selection);
     const bounds = {
       x0: Math.min(...zone.chunks.map(chunk => chunk.x)), x1: Math.max(...zone.chunks.map(chunk => chunk.x)) + 32,
       z0: Math.min(...zone.chunks.map(chunk => chunk.z)), z1: Math.max(...zone.chunks.map(chunk => chunk.z)) + 32
@@ -308,20 +277,6 @@ const MapScene = (() => {
         heightCache.set(key, hit?.point.y ?? null);
       }
       return heightCache.get(key) ?? fallback;
-    }
-
-    function drawObjectTiles(tiles) {
-      if (!tiles?.length) { objectTiles.count = 0; return; }
-      for (const [i, tile] of tiles.entries()) {
-        const x = tile.x + .5, z = tile.z + .5;
-        // The overlay represents grid coordinates on the object's base
-        // plane. Sampling the visual scene can lift individual tiles onto
-        // decorative geometry and displace them in perspective.
-        objectTileMatrix.makeTranslation(x, tile.y + .04, z);
-        objectTiles.setMatrixAt(i, objectTileMatrix);
-      }
-      objectTiles.count = tiles.length;
-      objectTiles.instanceMatrix.needsUpdate = true;
     }
 
     function updateCamera() {
@@ -353,21 +308,6 @@ const MapScene = (() => {
 
     const controller = {
       issues: [...issues],
-      props: propsInScene,
-      object(x, y) {
-        spatialRay(x, y);
-        const hit = ray.intersectObjects([map, objects], true).find(entry => !entry.object.userData.groundShadow);
-        let root = hit?.object;
-        while (root && root !== objects && root.userData.propIndex === undefined) root = root.parent;
-        return propsInScene[root?.userData.propIndex] || null;
-      },
-      placeObject(prop, dx, dz) {
-        const x = prop.x + dx, z = prop.z + dz;
-        const origin = groundHeight(prop.x, prop.z, prop.y);
-        const y = prop.y + groundHeight(x, z, origin) - origin;
-        prop.root.position.set(x, y, z);
-        prop.root.updateMatrixWorld(true);
-      },
       reset() {
         target.set(startingActor?.x + .5 || (bounds.x0 + bounds.x1) / 2, startingActor?.y || 0,
           startingActor?.z + .5 || (bounds.z0 + bounds.z1) / 2);
@@ -422,7 +362,7 @@ const MapScene = (() => {
         for (const [actor, art] of actors) if (art === hit.object) return actor;
         return null;
       },
-      draw(position, selected, ghost, blocked, propTiles, showCollisions) {
+      draw(position, selected, ghost, blocked, showCollisions) {
         collisionsShown.value = showCollisions ? 1 : 0;
         for (const [actor, art] of actors) {
           const pos = position(actor);
@@ -437,7 +377,6 @@ const MapScene = (() => {
           selection.position.set(x, groundHeight(x, z, selected.y || 0) + .05, z);
           selection.material.color.set(blocked ? "#ffa597" : "#ecffc6");
         }
-        drawObjectTiles(propTiles);
         webgl.render(scene, camera);
       },
       dispose() {

@@ -40,12 +40,9 @@ gli NPC e usa i pulsanti o il gesto con due dita per lo zoom. La vista 3D
 richiede WebGL. I formati non riconosciuti possono apparire come parti
 mancanti o come segnaposto numerati.
 
-## Anteprima degli oggetti
+## Blocchi ROM
 
-Nella vista 3D di Alisopoli, tocca **Oggetti** e seleziona un modello separato.
-L'editor parte dalle posizioni originali degli oggetti e collega le caselle
-bloccate della ROM seguendo la griglia. Le caselle equidistanti da più oggetti
-rimangono senza assegnazione. Le caselle collegate al modello selezionato
-appaiono in arancione. Trascina l'oggetto o usa le frecce per spostare modello
-e caselle insieme. Questa vista mostra un oggetto alla volta. L'esportazione
-`.nnmod` resta disponibile per gli NPC.
+Il pulsante **Blocchi ROM** mostra le caselle bloccate del terreno nella
+vista 3D e nella griglia. Il formato della mappa registra le posizioni dei
+modelli e i blocchi del terreno, senza un collegamento tra una casella e
+il singolo modello.

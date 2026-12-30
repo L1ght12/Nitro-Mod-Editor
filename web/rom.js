@@ -154,15 +154,11 @@ const Rom = (() => {
         || view.getUint16(offset, true) !== chunkSize
         || view.getUint16(offset + 2, true) !== chunkSize) return null;
     const tiles = new Uint8Array(length);
-    const blockers = new Uint8Array(length);
     for (let i = 0; i < length; i++) {
       const tile = view.getUint32(offset + 8 + i * 8, true);
-      const valid = tile !== 0xffffffff && (tile & 0xffff) !== 0xff;
-      const blocked = Boolean(tile & 0x10000);
-      tiles[i] = !valid || blocked ? 2 : (tile & 0x20000) ? 3 : 1;
-      blockers[i] = valid && blocked ? 1 : 0;
+      tiles[i] = (tile & 0xffff) === 0xff || (tile & 0x10000) ? 2 : (tile & 0x20000) ? 3 : 1;
     }
-    return { tiles, blockers };
+    return tiles;
   }
 
   async function open(file) {
@@ -232,9 +228,7 @@ const Rom = (() => {
           await Promise.all(chunks.slice(i, i + 16).map(async chunk => {
             const bytes = chunk.terrainId < arcs.terrain.count
               ? await arcs.terrain.member(chunk.terrainId, 2 ** 20) : null;
-            const terrain = bytes ? readTerrain(bytes) : null;
-            chunk.tiles = terrain?.tiles ?? null;
-            chunk.blockers = terrain?.blockers ?? null;
+            chunk.tiles = bytes ? readTerrain(bytes) : null;
             if (zone.id === 427) chunk.sceneBytes = bytes;
           }));
         }
