@@ -43,9 +43,9 @@ mancanti o come segnaposto numerati.
 ## Anteprima degli oggetti
 
 Nella vista 3D di Alisopoli, tocca **Oggetti** e seleziona un modello separato.
-L'editor proietta la parte bassa della geometria sulla griglia, mostra le
-dimensioni stimate e confronta l'ingombro con le caselle bloccate della ROM.
-Le caselle che si sovrappongono a un altro oggetto sono evidenziate come
-blocchi non attribuiti. Trascina l'oggetto o usa le frecce per provare a
-spostare il modello e i blocchi associabili insieme. Questa vista mostra un
-oggetto alla volta. L'esportazione `.nnmod` resta disponibile per gli NPC.
+L'editor parte dalle posizioni originali degli oggetti e collega le caselle
+bloccate della ROM seguendo la griglia. Le caselle equidistanti da più oggetti
+rimangono senza assegnazione. Le caselle collegate al modello selezionato
+appaiono in arancione. Trascina l'oggetto o usa le frecce per spostare modello
+e caselle insieme. Questa vista mostra un oggetto alla volta. L'esportazione
+`.nnmod` resta disponibile per gli NPC.

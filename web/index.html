@@ -9,7 +9,7 @@
   <script defer src="vendor/three.min.js"></script>
   <script defer src="rom.js"></script>
   <script defer src="nitro3d.js"></script>
-  <script defer src="footprint.js"></script>
+  <script defer src="prop-collisions.js"></script>
   <script defer src="scene.js"></script>
   <script defer src="pack.js"></script>
   <script defer src="editor.js"></script>
@@ -101,15 +101,10 @@
           <label for="object-list">Oggetto</label>
           <select id="object-list"><option value="">Scegli un oggetto</option></select>
           <div class="selection" id="object-details" hidden>
-            <strong id="object-footprint"></strong>
+            <strong id="object-collision"></strong>
             <div class="position" id="object-position"></div>
-            <div class="position" id="object-collision"></div>
             <div class="legend object-legend">
-              <span><i class="swatch origin"></i>Base di partenza</span>
-              <span><i class="swatch footprint"></i>Base stimata</span>
-              <span><i class="swatch linked"></i>Blocco associabile</span>
-              <span><i class="swatch opened"></i>Casella che si libera</span>
-              <span><i class="swatch ambiguous"></i>Altro blocco</span>
+              <span><i class="swatch linked"></i>Collisione collegata</span>
             </div>
             <div id="object-move" class="move-controls" role="group" aria-label="Sposta l’oggetto di una casella">
               <button type="button" data-dx="-1" data-dz="0" aria-label="Sposta oggetto a sinistra">←</button>

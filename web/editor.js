@@ -6,7 +6,7 @@ const ui = Object.fromEntries([
   "selection", "actor-title", "actor-position", "move-controls", "revert", "mod-name",
   "change-count", "export", "feedback", "scene", "view-mode", "controls-hint", "grid-legend",
   "object-mode", "actor-panel", "export-panel", "object-panel", "object-list", "object-reset",
-  "object-details", "object-footprint", "object-position", "object-collision", "object-move",
+  "object-details", "object-position", "object-collision", "object-move",
   "collision-mode", "collision-legend"
 ].map(id => [id, document.getElementById(id)]));
 
@@ -104,16 +104,7 @@ function selectObject(prop, focus = false) {
     objectState = null;
     objectGhost = null;
     if (prop) {
-      const area = scene3D.footprint(prop);
-      const linked = [], unassigned = [];
-      for (const cell of area.cells) {
-        if (terrainAt(cell.x, cell.z) !== 2) continue;
-        // The ROM records blocked cells at grid resolution. A model edge
-        // can occupy only part of a cell the game still blocks entirely.
-        const shared = area.anchorOnly || scene3D.overlapsObject(prop, cell);
-        (shared ? unassigned : linked).push(cell);
-      }
-      objectState = { prop, area, linked, unassigned, linkedKeys: new Set(linked.map(cellKey)), dx: 0, dz: 0 };
+      objectState = { prop, linkedKeys: new Set(prop.collision.cells.map(cellKey)), dx: 0, dz: 0 };
     }
   }
   ui["object-list"].value = prop ? String(scene3D.props.indexOf(prop)) : "";
@@ -127,29 +118,27 @@ function refreshObject() {
   ui["object-details"].hidden = !state;
   ui["object-reset"].disabled = !state || (!state.dx && !state.dz);
   if (!state) return;
-  const { area, prop, dx, dz } = state;
-  ui["object-footprint"].textContent = area.anchorOnly ? "Una casella di ancoraggio"
-    : area.cells.length ? `Base stimata ${area.width} × ${area.depth} · ${area.cells.length} caselle` : "Base fuori scala";
+  const { prop, dx, dz } = state;
+  const { cells, seeded } = prop.collision;
+  const count = cells.length;
   ui["object-position"].textContent = describePosition(prop.x + dx, prop.z + dz);
-  ui["object-collision"].textContent = `${state.linked.length} blocchi associabili · ${state.unassigned.length} da attribuire`;
-  for (const button of ui["object-move"].querySelectorAll("button")) button.disabled = area.anchorOnly || !area.cells.length;
+  ui["object-collision"].textContent = count === 1 ? "1 casella bloccata"
+    : count ? `${count} caselle bloccate`
+    : seeded ? "Collisione condivisa" : "Nessuna casella collegata";
+  for (const button of ui["object-move"].querySelectorAll("button")) button.disabled = seeded && !count;
 }
 
 function objectPlacementError(dx, dz) {
-  const { area, linkedKeys } = objectState;
+  const { prop, linkedKeys } = objectState;
+  const { cells, seeded } = prop.collision;
   if (!dx && !dz) return "";
-  if (area.anchorOnly || !area.cells.length) return "L’ingombro di questo oggetto non è misurabile.";
-  for (const cell of area.cells) {
+  if (seeded && !cells.length) return "La collisione è condivisa da più oggetti.";
+  const destinations = cells.length ? cells : [{ x: Math.floor(prop.x), z: Math.floor(prop.z) }];
+  for (const cell of destinations) {
     const x = cell.x + dx, z = cell.z + dz;
     const floor = terrainAt(x, z);
     if (floor <= 0 || floor === 3) return "Scegli una posizione sul terreno dell’area.";
-    if (floor === 2 && !linkedKeys.has(cellKey({ x, z }))) {
-      // Shared or independent obstacles may stay under the old base, but
-      // the preview never claims them as newly occupied or freed.
-      if (!area.cells.some(start => start.x === x && start.z === z)) {
-        return "La nuova base incontra una casella già bloccata.";
-      }
-    }
+    if (floor === 2 && !linkedKeys.has(cellKey({ x, z }))) return "La destinazione incontra una casella già bloccata.";
   }
   return "";
 }
@@ -169,34 +158,12 @@ function moveObject(dx, dz) {
 
 function objectTiles() {
   if (!objectMode || !objectState) return [];
-  const { prop, area, linked, linkedKeys, unassigned } = objectState;
-  const { dx, dz } = objectGhost || objectState;
-  const invalid = objectGhost && objectPlacementError(dx, dz);
-  const accepted = invalid ? objectState : { dx, dz };
-  scene3D.placeObject(prop, accepted.dx, accepted.dz);
-  const destinationY = prop.root.position.y;
-  const shiftedBlocks = new Set(linked.map(cell => cellKey({ x: cell.x + dx, z: cell.z + dz })));
-  const tiles = new Map();
-  for (const cell of area.cells) {
-    const x = cell.x + dx, z = cell.z + dz;
-    const color = invalid || (terrainAt(x, z) === 2 && !linkedKeys.has(cellKey({ x, z })))
-      ? "#fb8883" : linkedKeys.has(cellKey(cell)) ? "#ffc370" : "#61ddaa";
-    tiles.set(cellKey({ x, z }), { x, z, y: destinationY, color });
-  }
-  if (!invalid && (dx || dz)) {
-    for (const cell of linked) {
-      const key = cellKey(cell);
-      if (!shiftedBlocks.has(key)) tiles.set(key, { ...cell, y: prop.y, color: "#7bc8fa" });
-    }
-  }
-  for (const cell of unassigned) tiles.set(cellKey(cell), { ...cell, y: prop.y, color: "#fb8883" });
-  return [...tiles.values()];
-}
-
-function originalFootprint() {
-  const offset = objectGhost || objectState;
-  if (!objectMode || !objectState || (!offset.dx && !offset.dz)) return null;
-  return { cells: objectState.area.cells, y: objectState.prop.y };
+  const { prop } = objectState;
+  const { dx, dz } = objectGhost && !objectPlacementError(objectGhost.dx, objectGhost.dz)
+    ? objectGhost : objectState;
+  scene3D.placeObject(prop, dx, dz);
+  const y = prop.root.position.y;
+  return prop.collision.cells.map(cell => ({ x: cell.x + dx, z: cell.z + dz, y }));
 }
 
 function placementError(actor, x, z) {
@@ -353,7 +320,7 @@ function paint() {
   if (use3D) {
     const blocked = ghost && selected && placementError(selected, ghost.x, ghost.z);
     scene3D.draw(position, objectMode || showRomCollisions ? null : selected,
-      ghost, blocked, objectTiles(), originalFootprint(), showRomCollisions);
+      ghost, blocked, objectTiles(), showRomCollisions);
     return;
   }
   const scale = camera.scale;
