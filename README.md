@@ -43,22 +43,25 @@ mancanti o come segnaposto numerati.
 ## Blocchi ROM
 
 Il pulsante **Blocchi ROM** mostra le caselle bloccate del terreno nella
-vista 3D e nella griglia. In 3D le caselle rosse e arancioni usano lo
-stesso strato allineato al terreno, visibile anche sopra i modelli.
+vista 3D e nella griglia. In 3D i blocchi appaiono su uno strato
+allineato al terreno, visibile anche sopra i modelli.
 La quota di ogni casella viene letta dal terreno della ROM. Se quei
 dati sono indisponibili, la griglia usa un piano per blocco di mappa.
 Il formato della mappa registra le posizioni dei
 modelli e i blocchi del terreno, senza un collegamento tra una casella e
 il singolo modello.
 
-In **Oggetti**, le caselle rosse sono i blocchi fissi della mappa e quelle
-arancioni sono i blocchi collegati al modello selezionato. L'editor cerca
-le caselle bloccate della ROM lungo la sezione alla base del modello e
-delle sue parti, come una porta separata. Quando la sezione del corpo
-principale rimane aperta, usa il contorno convesso come stima.
-Le sporgenze entro 1/128 di casella oltre una linea della griglia vengono
-ignorate nell'abbinamento.
-Le caselle rivendicate da più modelli restano rosse.
-Puoi trascinare il modello o usare le frecce e passare a **Vista griglia**
-per controllare le caselle liberate e quelle spostate, anche sotto gli
-edifici. Questa modalità è un'anteprima.
+## Modelli e collisioni
+
+In **Modelli**, seleziona un elemento della mappa di Alisopoli e spostalo
+trascinandolo o usando le frecce. Puoi cambiare la posizione di più modelli
+nella stessa sessione.
+
+In **Collisioni**, usa **Disegna** o **Cancella** e trascina sulla griglia.
+La pianta dall'alto mostra i modelli nelle posizioni attuali. Con **Sposta
+vista** puoi esplorare la mappa. Le nuove collisioni appaiono in rosso e
+sono visibili anche in 3D. Usa **Blocchi ROM** per confrontarle con la
+mappa originale.
+
+Le posizioni dei modelli e i blocchi modificati sono anteprime indipendenti
+della sessione. L'esportazione `.nnmod` riguarda gli spostamenti degli NPC.

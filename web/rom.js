@@ -5,6 +5,7 @@ const Rom = (() => {
   const names = { 427: "Alisopoli" };
   const archivePaths = { headers: "a/0/1/2", events: "a/1/2/6", matrix: "a/0/0/9", terrain: "a/0/0/8" };
   const chunkSize = 32;
+  const tileKey = (x, z) => `${x}:${z}`;
   // ARM9 overlay 36, as documented by pokebw2's b2_us and w2_us maps.
   const heightTableAddresses = {
     IREO: { load: 0x0217f600, normals: 0x021d2a04, offsets: 0x021d3174 },
@@ -250,15 +251,15 @@ const Rom = (() => {
         || view.getUint16(offset, true) !== chunkSize
         || view.getUint16(offset + 2, true) !== chunkSize) return null;
     const tiles = new Uint8Array(length);
-    const blockers = new Uint8Array(length);
+    const floors = new Uint8Array(length);
     for (let i = 0; i < length; i++) {
       const tile = view.getUint32(offset + 8 + i * 8, true);
       const valid = tile !== 0xffffffff && (tile & 0xffff) !== 0xff;
       const blocked = Boolean(tile & 0x10000);
-      tiles[i] = !valid || blocked ? 2 : (tile & 0x20000) ? 3 : 1;
-      blockers[i] = valid && blocked ? 1 : 0;
+      floors[i] = valid ? ((tile & 0x20000) ? 3 : 1) : 0;
+      tiles[i] = !valid || blocked ? 2 : floors[i];
     }
-    return { tiles, blockers };
+    return { tiles, floors };
   }
 
   async function open(file) {
@@ -330,10 +331,8 @@ const Rom = (() => {
               ? await arcs.terrain.member(chunk.terrainId, 2 ** 20) : null;
             const terrain = bytes ? readTerrain(bytes) : null;
             chunk.tiles = terrain?.tiles ?? null;
-            if (zone.id === 427) {
-              chunk.blockers = terrain?.blockers ?? null;
-              chunk.sceneBytes = bytes;
-            }
+            chunk.floors = terrain?.floors ?? null;
+            if (zone.id === 427) chunk.sceneBytes = bytes;
           }));
         }
         return { ...zone, ...events.get(zone.eventId), chunks };
@@ -391,5 +390,5 @@ const Rom = (() => {
     };
   }
 
-  return { open, chunkSize };
+  return { open, chunkSize, tileKey };
 })();

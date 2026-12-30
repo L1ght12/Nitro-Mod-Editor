@@ -171,8 +171,7 @@ const MapScene = (() => {
     const material = new THREE.ShaderMaterial({
       uniforms: {
         collisionMask: { value: mask },
-        fixedColor: { value: rgba("#ef7770") },
-        linkedColor: { value: rgba("#ffc370") }
+        blockColor: { value: rgba("#ef7770") }
       },
       vertexShader: `
         varying vec2 collisionUV;
@@ -183,19 +182,16 @@ const MapScene = (() => {
       `,
       fragmentShader: `
         uniform sampler2D collisionMask;
-        uniform vec3 fixedColor;
-        uniform vec3 linkedColor;
+        uniform vec3 blockColor;
         varying vec2 collisionUV;
         void main() {
-          vec2 states = texture2D(collisionMask, collisionUV).rg;
-          if (max(states.r, states.g) < 0.5) discard;
+          if (texture2D(collisionMask, collisionUV).r < 0.5) discard;
           vec2 tile = collisionUV * ${size}.0;
           vec2 span = fwidth(tile);
           vec2 edge = abs(fract(tile - 0.5) - 0.5);
           vec2 lines = 1.0 - smoothstep(span * 0.6, span * 1.2 + 0.0001, edge);
           float line = max(lines.x, lines.y) * (1.0 - smoothstep(0.13, 0.23, max(span.x, span.y)));
-          vec3 color = states.g > 0.5 ? linkedColor : fixedColor;
-          gl_FragColor = vec4(color * (1.0 - 0.32 * line), 0.58);
+          gl_FragColor = vec4(blockColor * (1.0 - 0.32 * line), 0.58);
           #include <colorspace_fragment>
         }
       `,
@@ -247,6 +243,7 @@ const MapScene = (() => {
     const propTex = decodeTextures(source.propTextures, "texture degli edifici");
     const propDefinitions = bundle(source.props);
     const map = new THREE.Group();
+    const mapChunks = new Map(zone.chunks.map(chunk => [Rom.tileKey(chunk.x, chunk.z), chunk]));
     const terrainByChunk = new Map();
     const masksByChunk = new Map();
     const collisionLayer = new THREE.Group();
@@ -284,7 +281,7 @@ const MapScene = (() => {
           if (!mesh.userData.groundShadow) addGrid(mesh.material);
         }
         map.add(ground);
-        terrainByChunk.set(PropCollisions.key(chunk.x, chunk.z), ground);
+        terrainByChunk.set(Rom.tileKey(chunk.x, chunk.z), ground);
         for (const prop of placements) {
           const object = propModel(prop.id);
           if (!object?.children.length) { issues.add("alcuni edifici e oggetti"); continue; }
@@ -292,8 +289,7 @@ const MapScene = (() => {
           const x = chunk.x + 16 + prop.x, z = chunk.z + 16 + prop.z;
           const root = new THREE.Group();
           root.position.set(x, prop.y, z);
-          const part = modelPart(object, 0, 0, 0, prop.rotation);
-          root.add(part);
+          root.add(modelPart(object, 0, 0, 0, prop.rotation));
           const definition = propDefinitions.get(prop.id);
           if (definition && definition.doorId !== 0xffff) {
             const door = propModel(definition.doorId);
@@ -301,7 +297,7 @@ const MapScene = (() => {
           }
           root.userData.propIndex = props.length;
           objects.add(root);
-          props.push({ root, modelPart: part, model: prop.id, x, y: prop.y, z });
+          props.push({ root, index: root.userData.propIndex, model: prop.id, x, y: prop.y, z });
         }
       } catch (error) {
         firstChunkError ??= `Blocco X ${chunk.x}, Z ${chunk.z}. ${error.message}`;
@@ -344,6 +340,8 @@ const MapScene = (() => {
     const cameraSetup = preset(source.camera, zone.cameraId);
     if (cameraSetup.approximate) issues.add("preset della telecamera");
     const camera = new THREE.PerspectiveCamera(cameraSetup.fov, 1, .2, 400);
+    const planCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, .2, 400);
+    planCamera.up.set(0, 0, -1);
     const ray = new THREE.Raycaster();
     const ndc = new THREE.Vector2();
     const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -356,8 +354,8 @@ const MapScene = (() => {
       ]), new THREE.LineBasicMaterial({ color: "#ecffc6" })
     );
     scene.add(selection, collisionLayer);
-    let activePreview = null;
-    let propsPrepared = false;
+    let shownCollisionEdits = null;
+    let lastPlan = null;
     const bounds = {
       x0: Math.min(...zone.chunks.map(chunk => chunk.x)), x1: Math.max(...zone.chunks.map(chunk => chunk.x)) + 32,
       z0: Math.min(...zone.chunks.map(chunk => chunk.z)), z1: Math.max(...zone.chunks.map(chunk => chunk.z)) + 32
@@ -376,6 +374,18 @@ const MapScene = (() => {
         heightCache.set(key, hit?.point.y ?? null);
       }
       return heightCache.get(key) ?? fallback;
+    }
+
+    function modelGroundHeight(x, z, fallback) {
+      const size = Rom.chunkSize;
+      const chunkX = Math.floor(x / size) * size, chunkZ = Math.floor(z / size) * size;
+      const chunk = mapChunks.get(Rom.tileKey(chunkX, chunkZ));
+      const tileX = Math.floor(x) - chunkX, tileZ = Math.floor(z) - chunkZ;
+      const planes = chunk?.tiles && source.collisionPlanes(chunk, tileX, tileZ);
+      if (!planes) return groundHeight(x, z, fallback);
+      const dx = x - Math.floor(x), dz = z - Math.floor(z);
+      const first = planes.diagonal ? dx > dz : dx + dz < 1;
+      return (first ? planes.first : planes.second)(dx, dz);
     }
 
     function updateCamera() {
@@ -397,47 +407,34 @@ const MapScene = (() => {
       if (masksByChunk.size) return;
       for (const chunk of zone.chunks) {
         if (!chunk.tiles) continue;
-        const key = PropCollisions.key(chunk.x, chunk.z);
+        const key = Rom.tileKey(chunk.x, chunk.z);
         const mask = collisionTexture(chunk.tiles);
         masksByChunk.set(key, mask);
         collisionLayer.add(collisionSurface(chunk, terrainByChunk.get(key), mask, source.collisionPlanes));
       }
     }
 
-    function setPreviewBlocks({ prop, dx, dz }, visible) {
+    function showCollisionEdits(edits) {
+      if (shownCollisionEdits === edits) return;
       const size = Rom.chunkSize;
       const dirty = new Set();
-      function update(x, z, channel, value) {
+      function update({ x, z }, blocked) {
         const chunkX = Math.floor(x / size) * size, chunkZ = Math.floor(z / size) * size;
-        const mask = masksByChunk.get(PropCollisions.key(chunkX, chunkZ));
+        const key = Rom.tileKey(chunkX, chunkZ);
+        const mask = masksByChunk.get(key);
         if (!mask) return;
-        const offset = ((z - chunkZ) * size + x - chunkX) * 4;
-        mask.image.data[offset + channel] = value;
+        const index = (z - chunkZ) * size + x - chunkX;
+        mask.image.data[index * 4] = (blocked ?? mapChunks.get(key).tiles[index] === 2) ? 255 : 0;
         dirty.add(mask);
       }
-      for (const { x, z } of prop.blocks) {
-        update(x, z, 0, visible ? 0 : 255);
-        update(x + dx, z + dz, 1, visible ? 255 : 0);
+      for (const [key, change] of shownCollisionEdits ?? []) {
+        if (!edits?.has(key)) update(change);
       }
+      for (const [key, change] of edits ?? []) {
+        if (shownCollisionEdits?.get(key) !== change) update(change, change.blocked);
+      }
+      shownCollisionEdits = edits;
       for (const mask of dirty) mask.needsUpdate = true;
-    }
-
-    function drawProp(preview) {
-      if (activePreview?.prop === preview?.prop && activePreview?.dx === preview?.dx
-          && activePreview?.dz === preview?.dz) return;
-      if (activePreview) {
-        setPreviewBlocks(activePreview, false);
-        const { prop } = activePreview;
-        if (prop !== preview?.prop) prop.root.position.set(prop.x, prop.y, prop.z);
-      }
-      activePreview = preview ? { ...preview } : null;
-      if (!preview) return;
-      setPreviewBlocks(preview, true);
-      const { prop, dx, dz } = preview;
-      const originY = groundHeight(prop.x, prop.z, prop.y);
-      const x = prop.x + dx, z = prop.z + dz;
-      const y = prop.y + groundHeight(x, z, originY) - originY;
-      prop.root.position.set(x, y, z);
     }
 
     function anchor(x, y, height = target.y) {
@@ -455,10 +452,13 @@ const MapScene = (() => {
     const controller = {
       issues: [...issues],
       props,
-      prepareProps() {
-        if (propsPrepared) return;
-        PropCollisions.link(props, zone.chunks, Rom.chunkSize);
-        propsPrepared = true;
+      placeModel(prop, x, z) {
+        if (prop.root.position.x === x && prop.root.position.z === z) return;
+        const originY = modelGroundHeight(prop.x, prop.z, prop.y);
+        const y = prop.y + modelGroundHeight(x, z, originY) - originY;
+        prop.root.position.set(x, y, z);
+        prop.root.updateMatrixWorld(true);
+        lastPlan = null;
       },
       propAt(x, y) {
         spatialRay(x, y);
@@ -489,6 +489,7 @@ const MapScene = (() => {
         if (w === width && h === height) return;
         width = w;
         height = h;
+        lastPlan = null;
         webgl.setSize(w, h, false);
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
@@ -521,10 +522,30 @@ const MapScene = (() => {
         for (const [actor, art] of actors) if (art === hit.object) return actor;
         return null;
       },
-      draw(position, selected, ghost, blocked, showCollisions, propPreview) {
+      invalidatePlan() {
+        lastPlan = null;
+      },
+      drawPlan(x, z, scale) {
+        if (lastPlan?.x === x && lastPlan.z === z && lastPlan.scale === scale) return;
+        const halfWidth = width / (2 * scale), halfHeight = height / (2 * scale);
+        planCamera.left = -halfWidth;
+        planCamera.right = halfWidth;
+        planCamera.top = halfHeight;
+        planCamera.bottom = -halfHeight;
+        planCamera.position.set(x, 100, z);
+        planCamera.lookAt(x, 0, z);
+        planCamera.updateProjectionMatrix();
+        collisionLayer.visible = selection.visible = false;
+        for (const art of actors.values()) art.visible = false;
+        webgl.render(scene, planCamera);
+        for (const art of actors.values()) art.visible = true;
+        lastPlan = { x, z, scale };
+      },
+      draw(position, selected, ghost, blocked, showCollisions, collisionEdits) {
+        lastPlan = null;
         if (showCollisions) showCollisionLayer();
         collisionLayer.visible = showCollisions;
-        drawProp(propPreview);
+        if (showCollisions) showCollisionEdits(collisionEdits);
         for (const [actor, art] of actors) {
           const pos = position(actor);
           const x = pos.x + .5, z = pos.z + .5;

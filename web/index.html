@@ -9,7 +9,6 @@
   <script defer src="vendor/three.min.js"></script>
   <script defer src="rom.js"></script>
   <script defer src="nitro3d.js"></script>
-  <script defer src="prop-collisions.js"></script>
   <script defer src="scene.js"></script>
   <script defer src="pack.js"></script>
   <script defer src="editor.js"></script>
@@ -48,6 +47,11 @@
             <button type="button" id="map-fit" aria-label="Inquadra mappa" title="Inquadra mappa">Adatta</button>
           </div>
         </header>
+        <div id="collision-tools" class="collision-tools" role="group" aria-label="Strumenti per la griglia" hidden>
+          <button type="button" class="button secondary" data-tool="paint" aria-pressed="true">Disegna</button>
+          <button type="button" class="button secondary" data-tool="erase" aria-pressed="false">Cancella</button>
+          <button type="button" class="button secondary" data-tool="pan" aria-pressed="false">Sposta vista</button>
+        </div>
         <div class="board">
           <canvas id="scene" class="scene" aria-hidden="true" hidden></canvas>
           <canvas id="map" aria-label="Vista della mappa. Usa la lista e le frecce per spostare un personaggio con la tastiera."></canvas>
@@ -62,11 +66,11 @@
           </div>
           <div class="legend" id="collision-legend" hidden>
             <span><i class="swatch rom-block"></i>Blocchi della mappa</span>
-            <span id="object-legend" hidden><i class="swatch object-block"></i>Blocchi dell’oggetto</span>
           </div>
           <div class="view-actions">
             <button type="button" class="text-button mode" id="view-mode" hidden>Vista 3D</button>
-            <button type="button" class="text-button mode" id="object-mode" aria-pressed="false" hidden>Oggetti</button>
+            <button type="button" class="text-button mode" id="object-mode" aria-pressed="false" hidden>Modelli</button>
+            <button type="button" class="text-button mode" id="paint-mode" aria-pressed="false" hidden>Collisioni</button>
             <button type="button" class="text-button mode" id="collision-mode" aria-pressed="false" hidden>Blocchi ROM</button>
           </div>
           <span id="hover-coordinates"></span>
@@ -95,14 +99,13 @@
 
         <section class="card" id="object-panel" hidden>
           <div class="section-title">
-            <h2>Oggetti</h2>
+            <h2>Modelli</h2>
             <button type="button" id="object-reset" class="text-button" disabled>Ripristina</button>
           </div>
-          <p class="hint">Tocca un modello in 3D o sceglilo dall’elenco. Trascinalo oppure usa le frecce.</p>
-          <label for="object-list">Oggetto</label>
-          <select id="object-list"><option value="">Scegli un oggetto</option></select>
+          <p class="hint">Seleziona un modello e trascinalo oppure usa le frecce.</p>
+          <label for="object-list">Modello</label>
+          <select id="object-list"><option value="">Scegli un modello</option></select>
           <div class="selection" id="object-details" hidden>
-            <strong id="object-collision"></strong>
             <div class="position" id="object-position"></div>
             <div id="object-move" class="move-controls" role="group" aria-label="Sposta l’oggetto di una casella">
               <button type="button" data-dx="-1" data-dz="0" aria-label="Sposta oggetto a sinistra">←</button>
@@ -111,7 +114,16 @@
               <button type="button" data-dx="1" data-dz="0" aria-label="Sposta oggetto a destra">→</button>
             </div>
           </div>
-          <p class="hint">Anteprima di un oggetto alla volta.</p>
+          <p class="hint">Anteprima nella sessione corrente.</p>
+        </section>
+
+        <section class="card" id="paint-panel" hidden>
+          <div class="section-title">
+            <h2>Collisioni</h2>
+            <span id="paint-count" class="counter" aria-label="Caselle modificate">0</span>
+          </div>
+          <p id="paint-hint" class="hint">Trascina sulla griglia per disegnare o cancellare blocchi.</p>
+          <p class="hint">Anteprima nella sessione corrente.</p>
         </section>
 
         <section class="card export" id="export-panel">
