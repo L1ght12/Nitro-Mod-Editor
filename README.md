@@ -43,7 +43,9 @@ mancanti o come segnaposto numerati.
 ## Blocchi ROM
 
 Il pulsante **Blocchi ROM** mostra le caselle bloccate del terreno nella
-vista 3D e nella griglia. Il formato della mappa registra le posizioni dei
+vista 3D e nella griglia. In 3D le caselle rosse e arancioni usano lo
+stesso strato allineato al terreno, visibile anche sopra i modelli.
+Il formato della mappa registra le posizioni dei
 modelli e i blocchi del terreno, senza un collegamento tra una casella e
 il singolo modello.
 

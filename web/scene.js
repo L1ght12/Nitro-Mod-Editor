@@ -85,20 +85,12 @@ const MapScene = (() => {
     return texture;
   }
 
-  function addGrid(material, mask, chunk, shown) {
+  function addGrid(material) {
     material.onBeforeCompile = shader => {
-      shader.uniforms.romCollisionMask = { value: mask };
-      shader.uniforms.romCollisionOrigin = { value: new THREE.Vector2(chunk.x, chunk.z) };
-      shader.uniforms.romCollisionsShown = shown;
       shader.vertexShader = "varying vec3 worldTile;\n" + shader.vertexShader;
       shader.vertexShader = shader.vertexShader.replace("#include <project_vertex>",
         "worldTile = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#include <project_vertex>");
-      shader.fragmentShader = `
-        varying vec3 worldTile;
-        uniform sampler2D romCollisionMask;
-        uniform vec2 romCollisionOrigin;
-        uniform float romCollisionsShown;
-      ` + shader.fragmentShader;
+      shader.fragmentShader = "varying vec3 worldTile;\n" + shader.fragmentShader;
       shader.fragmentShader = shader.fragmentShader.replace("#include <color_fragment>", `
         #include <color_fragment>
         vec2 shift = abs(fract(worldTile.xz - 0.5) - 0.5);
@@ -106,18 +98,99 @@ const MapScene = (() => {
         vec2 lines = vec2(1.0) - smoothstep(span * 0.6, span * 1.2 + 0.0001, shift);
         float mask = 1.0 - smoothstep(0.13, 0.23, max(span.x, span.y));
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.15, 0.23, 0.16), max(lines.x, lines.y) * mask * 0.25);
-        if (romCollisionsShown > 0.5) {
-          vec2 uv = (worldTile.xz - romCollisionOrigin) / ${Rom.chunkSize}.0;
-          vec3 surface = cross(dFdx(worldTile), dFdy(worldTile));
-          bool inside = all(greaterThanEqual(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)));
-          bool groundFace = abs(surface.y) > 0.2 * length(surface);
-          if (inside && groundFace && texture2D(romCollisionMask, uv).r > 0.5) {
-            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.085, 0.065), 0.64 - 0.13 * max(lines.x, lines.y));
-          }
-        }
       `);
     };
     material.needsUpdate = true;
+  }
+
+  function collisionSurface(chunk, ground, mask) {
+    const size = Rom.chunkSize, stride = size + 1;
+    const heights = new Float32Array(stride * stride).fill(-Infinity);
+    const ab = new THREE.Vector3(), ac = new THREE.Vector3(), normal = new THREE.Vector3();
+    ground?.updateWorldMatrix(true, true);
+    ground?.traverse(mesh => {
+      const positions = mesh.geometry?.getAttribute("position");
+      if (!positions || mesh.userData.groundShadow) return;
+      const points = [];
+      for (let i = 0; i < positions.count; i++) {
+        const point = new THREE.Vector3().fromBufferAttribute(positions, i).applyMatrix4(mesh.matrixWorld);
+        point.x -= chunk.x;
+        point.z -= chunk.z;
+        points.push(point);
+      }
+      const indices = mesh.geometry.index;
+      const count = indices ? indices.count : positions.count;
+      for (let i = 0; i + 2 < count; i += 3) {
+        const a = points[indices ? indices.getX(i) : i];
+        const b = points[indices ? indices.getX(i + 1) : i + 1];
+        const c = points[indices ? indices.getX(i + 2) : i + 2];
+        normal.crossVectors(ab.subVectors(b, a), ac.subVectors(c, a));
+        if (Math.abs(normal.y) <= .2 * normal.length()) continue;
+        const x0 = Math.max(0, Math.ceil(Math.min(a.x, b.x, c.x)));
+        const z0 = Math.max(0, Math.ceil(Math.min(a.z, b.z, c.z)));
+        const x1 = Math.min(size, Math.floor(Math.max(a.x, b.x, c.x)));
+        const z1 = Math.min(size, Math.floor(Math.max(a.z, b.z, c.z)));
+        const det = -normal.y;
+        for (let z = z0; z <= z1; z++) {
+          for (let x = x0; x <= x1; x++) {
+            const u = ((x - a.x) * ac.z - (z - a.z) * ac.x) / det;
+            const v = (ab.x * (z - a.z) - ab.z * (x - a.x)) / det;
+            if (u < -1e-6 || v < -1e-6 || u + v > 1 + 1e-6) continue;
+            const i = z * stride + x;
+            heights[i] = Math.max(heights[i], a.y + u * ab.y + v * ac.y);
+          }
+        }
+      }
+    });
+
+    const measured = heights.filter(Number.isFinite);
+    const fallback = measured.length ? measured.reduce((sum, h) => sum + h, 0) / measured.length : 0;
+    const geometry = new THREE.PlaneGeometry(size, size, size, size).rotateX(-Math.PI / 2);
+    const vertices = geometry.getAttribute("position");
+    for (let i = 0; i < vertices.count; i++) {
+      vertices.setY(i, (Number.isFinite(heights[i]) ? heights[i] : fallback) + .04);
+    }
+
+    const material = new THREE.ShaderMaterial({
+      uniforms: {
+        collisionMask: { value: mask },
+        fixedColor: { value: rgba("#ef7770") },
+        linkedColor: { value: rgba("#ffc370") }
+      },
+      vertexShader: `
+        varying vec2 collisionUV;
+        void main() {
+          collisionUV = vec2(uv.x, 1.0 - uv.y);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D collisionMask;
+        uniform vec3 fixedColor;
+        uniform vec3 linkedColor;
+        varying vec2 collisionUV;
+        void main() {
+          vec2 states = texture2D(collisionMask, collisionUV).rg;
+          if (max(states.r, states.g) < 0.5) discard;
+          vec2 tile = collisionUV * ${size}.0;
+          vec2 span = fwidth(tile);
+          vec2 edge = abs(fract(tile - 0.5) - 0.5);
+          vec2 lines = 1.0 - smoothstep(span * 0.6, span * 1.2 + 0.0001, edge);
+          float line = max(lines.x, lines.y) * (1.0 - smoothstep(0.13, 0.23, max(span.x, span.y)));
+          vec3 color = states.g > 0.5 ? linkedColor : fixedColor;
+          gl_FragColor = vec4(color * (1.0 - 0.32 * line), 0.58);
+          #include <colorspace_fragment>
+        }
+      `,
+      side: THREE.DoubleSide,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false
+    });
+    const overlay = new THREE.Mesh(geometry, material);
+    overlay.position.set(chunk.x + size / 2, 0, chunk.z + size / 2);
+    overlay.renderOrder = 10;
+    return overlay;
   }
 
   function numberedSprite(uid) {
@@ -157,9 +230,9 @@ const MapScene = (() => {
     const propTex = decodeTextures(source.propTextures, "texture degli edifici");
     const propDefinitions = bundle(source.props);
     const map = new THREE.Group();
-    const collisionTextures = [];
+    const terrainByChunk = new Map();
     const masksByChunk = new Map();
-    const collisionsShown = { value: 0 };
+    const collisionLayer = new THREE.Group();
     const objects = new THREE.Group();
     const props = [];
     const models = new Map();
@@ -190,13 +263,11 @@ const MapScene = (() => {
         if (ground.userData.unboundTextures) issues.add("alcune texture del terreno");
         ground.position.set(chunk.x + 16, 0, chunk.z + 16);
         ground.scale.setScalar(1 / tile);
-        const mask = collisionTexture(chunk.tiles);
-        collisionTextures.push(mask);
-        masksByChunk.set(PropCollisions.key(chunk.x, chunk.z), mask);
         for (const mesh of ground.children) {
-          if (!mesh.userData.groundShadow) addGrid(mesh.material, mask, chunk, collisionsShown);
+          if (!mesh.userData.groundShadow) addGrid(mesh.material);
         }
         map.add(ground);
+        terrainByChunk.set(PropCollisions.key(chunk.x, chunk.z), ground);
         for (const prop of placements) {
           const object = propModel(prop.id);
           if (!object?.children.length) { issues.add("alcuni edifici e oggetti"); continue; }
@@ -267,10 +338,9 @@ const MapScene = (() => {
         new THREE.Vector3(.48, 0, .48), new THREE.Vector3(.48, 0, -.48)
       ]), new THREE.LineBasicMaterial({ color: "#ecffc6" })
     );
-    scene.add(selection);
-    let activeProp = null;
-    let objectTiles = null;
-    const tileTransform = new THREE.Matrix4();
+    scene.add(selection, collisionLayer);
+    let activePreview = null;
+    let propsPrepared = false;
     const bounds = {
       x0: Math.min(...zone.chunks.map(chunk => chunk.x)), x1: Math.max(...zone.chunks.map(chunk => chunk.x)) + 32,
       z0: Math.min(...zone.chunks.map(chunk => chunk.z)), z1: Math.max(...zone.chunks.map(chunk => chunk.z)) + 32
@@ -306,41 +376,51 @@ const MapScene = (() => {
       ray.setFromCamera(ndc, camera);
     }
 
-    function setOriginalBlocks(prop, visible) {
-      const size = Rom.chunkSize;
-      for (const { x, z } of prop.blocks) {
-        const chunkX = Math.floor(x / size) * size, chunkZ = Math.floor(z / size) * size;
-        const mask = masksByChunk.get(PropCollisions.key(chunkX, chunkZ));
-        if (!mask) continue;
-        mask.image.data[((z - chunkZ) * size + x - chunkX) * 4] = visible ? 255 : 0;
-        mask.needsUpdate = true;
+    function showCollisionLayer() {
+      if (masksByChunk.size) return;
+      for (const chunk of zone.chunks) {
+        if (!chunk.tiles) continue;
+        const key = PropCollisions.key(chunk.x, chunk.z);
+        const mask = collisionTexture(chunk.tiles);
+        masksByChunk.set(key, mask);
+        collisionLayer.add(collisionSurface(chunk, terrainByChunk.get(key), mask));
       }
     }
 
-    function drawProp(preview) {
-      if (!objectTiles) return;
-      const prop = preview?.prop ?? null;
-      if (activeProp !== prop) {
-        if (activeProp) {
-          setOriginalBlocks(activeProp, true);
-          activeProp.root.position.set(activeProp.x, activeProp.y, activeProp.z);
-        }
-        activeProp = prop;
-        if (prop) setOriginalBlocks(prop, false);
+    function setPreviewBlocks({ prop, dx, dz }, visible) {
+      const size = Rom.chunkSize;
+      const dirty = new Set();
+      function update(x, z, channel, value) {
+        const chunkX = Math.floor(x / size) * size, chunkZ = Math.floor(z / size) * size;
+        const mask = masksByChunk.get(PropCollisions.key(chunkX, chunkZ));
+        if (!mask) return;
+        const offset = ((z - chunkZ) * size + x - chunkX) * 4;
+        mask.image.data[offset + channel] = value;
+        dirty.add(mask);
       }
-      objectTiles.count = 0;
-      if (!prop) return;
-      const { dx, dz } = preview;
+      for (const { x, z } of prop.blocks) {
+        update(x, z, 0, visible ? 0 : 255);
+        update(x + dx, z + dz, 1, visible ? 255 : 0);
+      }
+      for (const mask of dirty) mask.needsUpdate = true;
+    }
+
+    function drawProp(preview) {
+      if (activePreview?.prop === preview?.prop && activePreview?.dx === preview?.dx
+          && activePreview?.dz === preview?.dz) return;
+      if (activePreview) {
+        setPreviewBlocks(activePreview, false);
+        const { prop } = activePreview;
+        if (prop !== preview?.prop) prop.root.position.set(prop.x, prop.y, prop.z);
+      }
+      activePreview = preview ? { ...preview } : null;
+      if (!preview) return;
+      setPreviewBlocks(preview, true);
+      const { prop, dx, dz } = preview;
       const originY = groundHeight(prop.x, prop.z, prop.y);
       const x = prop.x + dx, z = prop.z + dz;
       const y = prop.y + groundHeight(x, z, originY) - originY;
       prop.root.position.set(x, y, z);
-      for (const [i, cell] of prop.blocks.entries()) {
-        tileTransform.makeTranslation(cell.x + dx + .5, y + .04, cell.z + dz + .5);
-        objectTiles.setMatrixAt(i, tileTransform);
-      }
-      objectTiles.count = prop.blocks.length;
-      objectTiles.instanceMatrix.needsUpdate = true;
     }
 
     function anchor(x, y, height = target.y) {
@@ -359,18 +439,9 @@ const MapScene = (() => {
       issues: [...issues],
       props,
       prepareProps() {
-        if (objectTiles) return;
+        if (propsPrepared) return;
         PropCollisions.link(props, zone.chunks, Rom.chunkSize);
-        const count = props.reduce((max, prop) => Math.max(max, prop.blocks.length), 1);
-        const geometry = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
-        const material = new THREE.MeshBasicMaterial({
-          color: "#ffc370", transparent: true, opacity: .58, depthTest: false, depthWrite: false
-        });
-        objectTiles = new THREE.InstancedMesh(geometry, material, count);
-        objectTiles.count = 0;
-        objectTiles.frustumCulled = false;
-        objectTiles.renderOrder = 10;
-        scene.add(objectTiles);
+        propsPrepared = true;
       },
       propAt(x, y) {
         spatialRay(x, y);
@@ -434,7 +505,8 @@ const MapScene = (() => {
         return null;
       },
       draw(position, selected, ghost, blocked, showCollisions, propPreview) {
-        collisionsShown.value = showCollisions ? 1 : 0;
+        if (showCollisions) showCollisionLayer();
+        collisionLayer.visible = showCollisions;
         drawProp(propPreview);
         for (const [actor, art] of actors) {
           const pos = position(actor);
@@ -452,7 +524,7 @@ const MapScene = (() => {
         webgl.render(scene, camera);
       },
       dispose() {
-        const geometries = new Set(), materials = new Set(), textures = new Set(collisionTextures);
+        const geometries = new Set(), materials = new Set(), textures = new Set(masksByChunk.values());
         scene.traverse(object => {
           if (object.geometry) geometries.add(object.geometry);
           if (object.material) materials.add(object.material);
@@ -463,7 +535,6 @@ const MapScene = (() => {
         }
         for (const texture of textures) texture.dispose();
         for (const geometry of geometries) geometry.dispose();
-        objectTiles?.dispose();
         webgl.dispose();
       }
     };
