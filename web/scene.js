@@ -129,6 +129,7 @@ const MapScene = (() => {
     const propDefinitions = bundle(source.props);
     const map = new THREE.Group();
     const objects = new THREE.Group();
+    const propsInScene = [];
     const models = new Map();
     const propModel = id => {
       if (!models.has(id)) {
@@ -141,12 +142,30 @@ const MapScene = (() => {
       }
       return models.get(id);
     };
-    function place(object, x, y, z, rotation) {
-      const prop = object.clone(true);
-      prop.position.set(x, y, z);
-      prop.rotation.y = rotation;
-      prop.scale.setScalar(1 / tile);
-      objects.add(prop);
+    function modelPart(object, x = 0, y = 0, z = 0) {
+      const part = object.clone(true);
+      part.position.set(x, y, z);
+      part.scale.setScalar(1 / tile);
+      return part;
+    }
+    function place(object, prop, chunk) {
+      const root = new THREE.Group();
+      const x = chunk.x + 16 + prop.x, z = chunk.z + 16 + prop.z;
+      root.position.set(x, prop.y, z);
+      root.add(modelPart(object));
+      root.children[0].rotation.y = prop.rotation;
+      const definition = propDefinitions.get(prop.id);
+      if (definition && definition.doorId !== 0xffff) {
+        const door = propModel(definition.doorId);
+        if (door) {
+          const part = modelPart(door, definition.doorX, definition.doorY, definition.doorZ);
+          part.rotation.y = prop.rotation;
+          root.add(part);
+        }
+      }
+      root.userData.propIndex = propsInScene.length;
+      objects.add(root);
+      propsInScene.push({ root, model: prop.id, x, y: prop.y, z, footprint: null });
     }
     let firstChunkError;
     for (const chunk of source.chunks) {
@@ -163,13 +182,7 @@ const MapScene = (() => {
           const object = propModel(prop.id);
           if (!object?.children.length) { issues.add("alcuni edifici e oggetti"); continue; }
           if (object.userData.unboundTextures) issues.add("alcune texture degli edifici");
-          const x = chunk.x + 16 + prop.x, z = chunk.z + 16 + prop.z;
-          place(object, x, prop.y, z, prop.rotation);
-          const definition = propDefinitions.get(prop.id);
-          if (definition && definition.doorId !== 0xffff) {
-            const door = propModel(definition.doorId);
-            if (door) place(door, x + definition.doorX, prop.y + definition.doorY, z + definition.doorZ, prop.rotation);
-          }
+          place(object, prop, chunk);
         }
       } catch (error) {
         firstChunkError ??= `Blocco X ${chunk.x}, Z ${chunk.z}. ${error.message}`;
@@ -223,8 +236,18 @@ const MapScene = (() => {
         new THREE.Vector3(.48, 0, .48), new THREE.Vector3(.48, 0, -.48)
       ]), new THREE.LineBasicMaterial({ color: "#ecffc6" })
     );
-    scene.add(selection);
+    const tileGeometry = new THREE.PlaneGeometry(.92, .92).rotateX(-Math.PI / 2);
+    const tileMaterial = new THREE.MeshBasicMaterial({
+      transparent: true, opacity: .48, depthTest: false, depthWrite: false, side: THREE.DoubleSide
+    });
+    const objectTiles = new THREE.InstancedMesh(tileGeometry, tileMaterial, 2048);
+    objectTiles.count = 0;
+    objectTiles.frustumCulled = false;
+    objectTiles.renderOrder = 10;
+    scene.add(selection, objectTiles);
     scene.updateMatrixWorld(true);
+    for (const prop of propsInScene) prop.bounds = new THREE.Box3().setFromObject(prop.root);
+    const objectTileMatrix = new THREE.Matrix4();
     const bounds = {
       x0: Math.min(...zone.chunks.map(chunk => chunk.x)), x1: Math.max(...zone.chunks.map(chunk => chunk.x)) + 32,
       z0: Math.min(...zone.chunks.map(chunk => chunk.z)), z1: Math.max(...zone.chunks.map(chunk => chunk.z)) + 32
@@ -243,6 +266,24 @@ const MapScene = (() => {
         heightCache.set(key, hit?.point.y ?? null);
       }
       return heightCache.get(key) ?? fallback;
+    }
+
+    function footprint(prop) {
+      prop.footprint ??= Footprint.build(prop);
+      return prop.footprint;
+    }
+
+    function drawObjectTiles(tiles) {
+      if (!tiles?.length) { objectTiles.count = 0; return; }
+      for (const [i, tile] of tiles.entries()) {
+        const x = tile.x + .5, z = tile.z + .5;
+        objectTileMatrix.makeTranslation(x, groundHeight(x, z) + .04, z);
+        objectTiles.setMatrixAt(i, objectTileMatrix);
+        objectTiles.setColorAt(i, rgba(tile.color));
+      }
+      objectTiles.count = tiles.length;
+      objectTiles.instanceMatrix.needsUpdate = true;
+      objectTiles.instanceColor.needsUpdate = true;
     }
 
     function updateCamera() {
@@ -274,6 +315,27 @@ const MapScene = (() => {
 
     const controller = {
       issues: [...issues],
+      props: propsInScene,
+      footprint,
+      overlapsObject(prop, { x, z }) {
+        return propsInScene.some(other => other !== prop && other.bounds.min.x < x + 1
+          && other.bounds.max.x > x && other.bounds.min.z < z + 1 && other.bounds.max.z > z
+          && footprint(other).cells.some(cell => cell.x === x && cell.z === z));
+      },
+      object(x, y) {
+        spatialRay(x, y);
+        const hit = ray.intersectObjects([map, objects], true).find(entry => !entry.object.userData.groundShadow);
+        let root = hit?.object;
+        while (root && root !== objects && root.userData.propIndex === undefined) root = root.parent;
+        return propsInScene[root?.userData.propIndex] || null;
+      },
+      placeObject(prop, dx, dz) {
+        const x = prop.x + dx, z = prop.z + dz;
+        const origin = groundHeight(prop.x, prop.z, prop.y);
+        const y = prop.y + groundHeight(x, z, origin) - origin;
+        prop.root.position.set(x, y, z);
+        prop.root.updateMatrixWorld(true);
+      },
       reset() {
         target.set(startingActor?.x + .5 || (bounds.x0 + bounds.x1) / 2, startingActor?.y || 0,
           startingActor?.z + .5 || (bounds.z0 + bounds.z1) / 2);
@@ -328,7 +390,7 @@ const MapScene = (() => {
         for (const [actor, art] of actors) if (art === hit.object) return actor;
         return null;
       },
-      draw(position, selected, ghost, blocked) {
+      draw(position, selected, ghost, blocked, propTiles) {
         for (const [actor, art] of actors) {
           const pos = position(actor);
           const x = pos.x + .5, z = pos.z + .5;
@@ -342,6 +404,7 @@ const MapScene = (() => {
           selection.position.set(x, groundHeight(x, z, selected.y || 0) + .05, z);
           selection.material.color.set(blocked ? "#ffa597" : "#ecffc6");
         }
+        drawObjectTiles(propTiles);
         webgl.render(scene, camera);
       },
       dispose() {
