@@ -173,16 +173,18 @@ const Rom = (() => {
       read(file, header.getUint32(0x48, true), fatLength)
     ]);
 
+    function resourceFile(path) {
+      const offset = 8 * fileId(fnt, path);
+      check(offset + 8 <= fat.byteLength, `Indice del file ${path} fuori dalla tabella della ROM.`);
+      const start = fat.getUint32(offset, true);
+      const end = fat.getUint32(offset + 4, true);
+      check(end > start && end <= file.size, `Il file ${path} è incompleto.`);
+      return file.slice(start, end);
+    }
+
     const archives = new Map();
     function resourceArchive(path) {
-      if (!archives.has(path)) {
-        const offset = 8 * fileId(fnt, path);
-        check(offset + 8 <= fat.byteLength);
-        const start = fat.getUint32(offset, true);
-        const end = fat.getUint32(offset + 4, true);
-        check(end > start && end <= file.size);
-        archives.set(path, archive(file.slice(start, end)));
-      }
+      if (!archives.has(path)) archives.set(path, archive(resourceFile(path)));
       return archives.get(path);
     }
     const arcs = Object.fromEntries(await Promise.all(Object.entries(archivePaths).map(async ([name, path]) =>
@@ -234,12 +236,15 @@ const Rom = (() => {
       },
       async loadScene(zone) {
         check(zone.id === 427, "La vista 3D è disponibile ad Alisopoli.");
-        const area = await (await resourceArchive("a/0/1/3")).member(0, 4090);
-        const offset = zone.areaId * 10;
-        check(offset + 10 <= area.byteLength);
-        const bundleId = area.getUint16(offset, true);
-        const textureId = area.getUint16(offset + 2, true);
-        const exterior = Boolean(area.getUint8(offset + 6));
+        // The area table is a flat array at a/0/1/3. The game seeks
+        // directly to the area's ten-byte record before loading its NARCs.
+        const areaTable = resourceFile("a/0/1/3");
+        const areaOffset = zone.areaId * 10;
+        check(areaOffset + 10 <= areaTable.size, `La tabella delle aree non contiene la voce ${zone.areaId}.`);
+        const area = await read(areaTable, areaOffset, 10);
+        const bundleId = area.getUint16(0, true);
+        const textureId = area.getUint16(2, true);
+        const exterior = Boolean(area.getUint8(6));
         const optional = async (path, id, limit) => {
           try {
             const arc = await resourceArchive(path);

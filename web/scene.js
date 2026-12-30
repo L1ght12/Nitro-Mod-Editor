@@ -148,6 +148,7 @@ const MapScene = (() => {
       prop.scale.setScalar(1 / tile);
       objects.add(prop);
     }
+    let firstChunkError;
     for (const chunk of source.chunks) {
       try {
         const { data, props } = unpackChunk(chunk.data);
@@ -171,12 +172,13 @@ const MapScene = (() => {
           }
         }
       } catch (error) {
+        firstChunkError ??= `Blocco X ${chunk.x}, Z ${chunk.z}. ${error.message}`;
         console.info("Blocco di Alisopoli", chunk.x, chunk.z, error.message);
         issues.add("alcuni blocchi");
       }
     }
     if (!map.children.length) {
-      throw new Error("La geometria di Alisopoli non è stata riconosciuta in questa ROM.");
+      throw new Error(firstChunkError || "Nessun blocco di Alisopoli contiene un modello leggibile.");
     }
 
     const actors = new Map();
