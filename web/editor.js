@@ -87,10 +87,14 @@ function selectObject(prop, focus = false) {
     objectGhost = null;
     if (prop) {
       const area = scene3D.footprint(prop);
-      const blocked = area.cells.filter(cell => terrainAt(cell.x, cell.z) === 2);
-      const shared = blocked.filter(cell => scene3D.overlapsObject(prop, cell));
-      const linked = blocked.filter(cell => !shared.includes(cell));
-      objectState = { prop, area, linked, shared, linkedKeys: new Set(linked.map(cellKey)), dx: 0, dz: 0 };
+      const linked = [], unassigned = [];
+      for (const cell of area.cells) {
+        if (terrainAt(cell.x, cell.z) !== 2) continue;
+        // A cell only brushed by the projected model is unsafe to release.
+        const confident = cell.coverage >= .5 - 1e-5 && !scene3D.overlapsObject(prop, cell);
+        (confident ? linked : unassigned).push(cell);
+      }
+      objectState = { prop, area, linked, unassigned, linkedKeys: new Set(linked.map(cellKey)), dx: 0, dz: 0 };
     }
   }
   ui["object-list"].value = prop ? String(scene3D.props.indexOf(prop)) : "";
@@ -108,7 +112,7 @@ function refreshObject() {
   ui["object-footprint"].textContent = area.anchorOnly ? "Una casella di ancoraggio"
     : area.cells.length ? `Base stimata ${area.width} × ${area.depth} · ${area.cells.length} caselle` : "Base fuori scala";
   ui["object-position"].textContent = describePosition(prop.x + dx, prop.z + dz);
-  ui["object-collision"].textContent = `${state.linked.length} blocchi associabili · ${state.shared.length} condivisi`;
+  ui["object-collision"].textContent = `${state.linked.length} blocchi associabili · ${state.unassigned.length} da attribuire`;
   for (const button of ui["object-move"].querySelectorAll("button")) button.disabled = area.anchorOnly || !area.cells.length;
 }
 
@@ -146,7 +150,7 @@ function moveObject(dx, dz) {
 
 function objectTiles() {
   if (!objectMode || !objectState) return [];
-  const { prop, area, linked, linkedKeys, shared } = objectState;
+  const { prop, area, linked, linkedKeys, unassigned } = objectState;
   const { dx, dz } = objectGhost || objectState;
   const invalid = objectGhost && objectPlacementError(dx, dz);
   const shiftedBlocks = new Set(linked.map(cell => cellKey({ x: cell.x + dx, z: cell.z + dz })));
@@ -163,10 +167,15 @@ function objectTiles() {
       if (!shiftedBlocks.has(key)) tiles.set(key, { ...cell, color: "#7bc8fa" });
     }
   }
-  for (const cell of shared) tiles.set(cellKey(cell), { ...cell, color: "#fb8883" });
+  for (const cell of unassigned) tiles.set(cellKey(cell), { ...cell, color: "#fb8883" });
   if (!invalid) scene3D.placeObject(prop, dx, dz);
   else scene3D.placeObject(prop, objectState.dx, objectState.dz);
   return [...tiles.values()];
+}
+
+function originalFootprint() {
+  const offset = objectGhost || objectState;
+  return objectMode && objectState && (offset.dx || offset.dz) ? objectState.area.cells : null;
 }
 
 function placementError(actor, x, z) {
@@ -322,7 +331,7 @@ function paint() {
   if (!zone) return;
   if (use3D) {
     const blocked = ghost && selected && placementError(selected, ghost.x, ghost.z);
-    scene3D.draw(position, objectMode ? null : selected, ghost, blocked, objectTiles());
+    scene3D.draw(position, objectMode ? null : selected, ghost, blocked, objectTiles(), originalFootprint());
     return;
   }
   const scale = camera.scale;

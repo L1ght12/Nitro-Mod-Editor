@@ -96,7 +96,8 @@ const Footprint = (() => {
     for (let z = z0; z < z1; z++) {
       const strip = clip(clip(polygon, "z", z, 1), "z", z + 1, -1);
       for (let x = x0; x < x1; x++) {
-        if (area(clip(clip(strip, "x", x, 1), "x", x + 1, -1)) > .015) cells.push({ x, z });
+        const coverage = area(clip(clip(strip, "x", x, 1), "x", x + 1, -1));
+        if (coverage > .015) cells.push({ x, z, coverage });
       }
     }
     if (!cells.length) {

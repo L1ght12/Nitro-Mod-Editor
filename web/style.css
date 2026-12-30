@@ -248,3 +248,5 @@ h2 { margin: 0; font-size: 1.04rem; letter-spacing: -.015em; }
 .swatch.linked { background: #ffc370; }
 .swatch.opened { background: #7bc8fa; }
 .swatch.ambiguous { background: #fb8883; }
+
+.swatch.origin { border: 1px dashed #fff6db; background: transparent; }

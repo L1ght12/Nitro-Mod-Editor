@@ -244,7 +244,13 @@ const MapScene = (() => {
     objectTiles.count = 0;
     objectTiles.frustumCulled = false;
     objectTiles.renderOrder = 10;
-    scene.add(selection, objectTiles);
+    const originOutline = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineDashedMaterial({
+      color: "#fff6db", dashSize: .22, gapSize: .14, depthTest: false, depthWrite: false,
+      transparent: true, opacity: .92
+    }));
+    originOutline.visible = false;
+    originOutline.renderOrder = 11;
+    scene.add(selection, objectTiles, originOutline);
     scene.updateMatrixWorld(true);
     for (const prop of propsInScene) prop.bounds = new THREE.Box3().setFromObject(prop.root);
     const objectTileMatrix = new THREE.Matrix4();
@@ -257,6 +263,7 @@ const MapScene = (() => {
     const target = new THREE.Vector3();
     const heightCache = new Map();
     let width = 1, height = 1, zoom = 1;
+    let outlinedCells = null;
 
     function groundHeight(x, z, fallback = 0) {
       const key = `${x}:${z}`;
@@ -284,6 +291,32 @@ const MapScene = (() => {
       objectTiles.count = tiles.length;
       objectTiles.instanceMatrix.needsUpdate = true;
       objectTiles.instanceColor.needsUpdate = true;
+    }
+
+    function drawOrigin(cells) {
+      originOutline.visible = Boolean(cells?.length);
+      if (!originOutline.visible || outlinedCells === cells) return;
+      outlinedCells = cells;
+      const occupied = new Set(cells.map(({ x, z }) => `${x}:${z}`));
+      const vertices = [];
+      for (const { x, z } of cells) {
+        const height = groundHeight(x + .5, z + .5);
+        for (const [dx, dz, x1, z1, x2, z2] of [
+          [-1, 0, x, z, x, z + 1], [1, 0, x + 1, z, x + 1, z + 1],
+          [0, -1, x, z, x + 1, z], [0, 1, x, z + 1, x + 1, z + 1]
+        ]) {
+          if (occupied.has(`${x + dx}:${z + dz}`)) continue;
+          for (const [px, pz] of [[x1, z1], [x2, z2]]) {
+            const y = groundHeight(px * .96 + (x + .5) * .04, pz * .96 + (z + .5) * .04, height);
+            vertices.push(px, y + .07, pz);
+          }
+        }
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+      originOutline.geometry.dispose();
+      originOutline.geometry = geometry;
+      originOutline.computeLineDistances();
     }
 
     function updateCamera() {
@@ -390,7 +423,7 @@ const MapScene = (() => {
         for (const [actor, art] of actors) if (art === hit.object) return actor;
         return null;
       },
-      draw(position, selected, ghost, blocked, propTiles) {
+      draw(position, selected, ghost, blocked, propTiles, originCells) {
         for (const [actor, art] of actors) {
           const pos = position(actor);
           const x = pos.x + .5, z = pos.z + .5;
@@ -405,6 +438,7 @@ const MapScene = (() => {
           selection.material.color.set(blocked ? "#ffa597" : "#ecffc6");
         }
         drawObjectTiles(propTiles);
+        drawOrigin(originCells);
         webgl.render(scene, camera);
       },
       dispose() {
