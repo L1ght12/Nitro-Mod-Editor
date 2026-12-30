@@ -284,7 +284,10 @@ const MapScene = (() => {
       if (!tiles?.length) { objectTiles.count = 0; return; }
       for (const [i, tile] of tiles.entries()) {
         const x = tile.x + .5, z = tile.z + .5;
-        objectTileMatrix.makeTranslation(x, groundHeight(x, z) + .04, z);
+        // The overlay represents grid coordinates on the object's base
+        // plane. Sampling the visual scene can lift individual tiles onto
+        // decorative geometry and displace them in perspective.
+        objectTileMatrix.makeTranslation(x, tile.y + .04, z);
         objectTiles.setMatrixAt(i, objectTileMatrix);
         objectTiles.setColorAt(i, rgba(tile.color));
       }
@@ -293,23 +296,20 @@ const MapScene = (() => {
       objectTiles.instanceColor.needsUpdate = true;
     }
 
-    function drawOrigin(cells) {
-      originOutline.visible = Boolean(cells?.length);
-      if (!originOutline.visible || outlinedCells === cells) return;
+    function drawOrigin(origin) {
+      originOutline.visible = Boolean(origin?.cells.length);
+      if (!originOutline.visible || outlinedCells === origin.cells) return;
+      const { cells, y } = origin;
       outlinedCells = cells;
       const occupied = new Set(cells.map(({ x, z }) => `${x}:${z}`));
       const vertices = [];
       for (const { x, z } of cells) {
-        const height = groundHeight(x + .5, z + .5);
         for (const [dx, dz, x1, z1, x2, z2] of [
           [-1, 0, x, z, x, z + 1], [1, 0, x + 1, z, x + 1, z + 1],
           [0, -1, x, z, x + 1, z], [0, 1, x, z + 1, x + 1, z + 1]
         ]) {
           if (occupied.has(`${x + dx}:${z + dz}`)) continue;
-          for (const [px, pz] of [[x1, z1], [x2, z2]]) {
-            const y = groundHeight(px * .96 + (x + .5) * .04, pz * .96 + (z + .5) * .04, height);
-            vertices.push(px, y + .07, pz);
-          }
+          vertices.push(x1, y + .04, z1, x2, y + .04, z2);
         }
       }
       const geometry = new THREE.BufferGeometry();
@@ -423,7 +423,7 @@ const MapScene = (() => {
         for (const [actor, art] of actors) if (art === hit.object) return actor;
         return null;
       },
-      draw(position, selected, ghost, blocked, propTiles, originCells) {
+      draw(position, selected, ghost, blocked, propTiles, origin) {
         for (const [actor, art] of actors) {
           const pos = position(actor);
           const x = pos.x + .5, z = pos.z + .5;
@@ -438,7 +438,7 @@ const MapScene = (() => {
           selection.material.color.set(blocked ? "#ffa597" : "#ecffc6");
         }
         drawObjectTiles(propTiles);
-        drawOrigin(originCells);
+        drawOrigin(origin);
         webgl.render(scene, camera);
       },
       dispose() {

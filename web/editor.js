@@ -153,29 +153,31 @@ function objectTiles() {
   const { prop, area, linked, linkedKeys, unassigned } = objectState;
   const { dx, dz } = objectGhost || objectState;
   const invalid = objectGhost && objectPlacementError(dx, dz);
+  const accepted = invalid ? objectState : { dx, dz };
+  scene3D.placeObject(prop, accepted.dx, accepted.dz);
+  const destinationY = prop.root.position.y;
   const shiftedBlocks = new Set(linked.map(cell => cellKey({ x: cell.x + dx, z: cell.z + dz })));
   const tiles = new Map();
   for (const cell of area.cells) {
     const x = cell.x + dx, z = cell.z + dz;
     const color = invalid || (terrainAt(x, z) === 2 && !linkedKeys.has(cellKey({ x, z })))
       ? "#fb8883" : linkedKeys.has(cellKey(cell)) ? "#ffc370" : "#61ddaa";
-    tiles.set(cellKey({ x, z }), { x, z, color });
+    tiles.set(cellKey({ x, z }), { x, z, y: destinationY, color });
   }
   if (!invalid && (dx || dz)) {
     for (const cell of linked) {
       const key = cellKey(cell);
-      if (!shiftedBlocks.has(key)) tiles.set(key, { ...cell, color: "#7bc8fa" });
+      if (!shiftedBlocks.has(key)) tiles.set(key, { ...cell, y: prop.y, color: "#7bc8fa" });
     }
   }
-  for (const cell of unassigned) tiles.set(cellKey(cell), { ...cell, color: "#fb8883" });
-  if (!invalid) scene3D.placeObject(prop, dx, dz);
-  else scene3D.placeObject(prop, objectState.dx, objectState.dz);
+  for (const cell of unassigned) tiles.set(cellKey(cell), { ...cell, y: prop.y, color: "#fb8883" });
   return [...tiles.values()];
 }
 
 function originalFootprint() {
   const offset = objectGhost || objectState;
-  return objectMode && objectState && (offset.dx || offset.dz) ? objectState.area.cells : null;
+  if (!objectMode || !objectState || (!offset.dx && !offset.dz)) return null;
+  return { cells: objectState.area.cells, y: objectState.prop.y };
 }
 
 function placementError(actor, x, z) {
