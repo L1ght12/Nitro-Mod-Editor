@@ -183,11 +183,15 @@ const Nitro3D = (() => {
   }
 
   function materialTables(data, at) {
-    const entries = dictionary(data, at + 4).map(({ offset }) => {
+    const entries = dictionary(data, at + 4).map(({ name, offset }) => {
       const base = at + data.getUint32(offset, LE);
+      const polygon = data.getUint32(base + 0x0c, LE);
       return {
+        name,
         flags: data.getUint32(base + 0x14, LE),
-        alpha: (data.getUint32(base + 0x0c, LE) >>> 16) & 31,
+        alpha: (polygon >>> 16) & 31,
+        shadowMode: ((polygon >>> 4) & 3) === 3,
+        polygonId: (polygon >>> 24) & 63,
         width: data.getUint16(base + 0x20, LE) || 1,
         height: data.getUint16(base + 0x22, LE) || 1,
         color: rgb(data.getUint32(base + 4, LE)),
@@ -278,7 +282,33 @@ const Nitro3D = (() => {
     return geometry;
   }
 
-  function model(data, external) {
+  const shadowName = /(?:^|[_\-.])(?:shadow|kage)(?:$|[_\-.0-9])/i;
+
+  function isDarkFootprint(geometry, material) {
+    // Older props can carry a plain black, horizontal shadow mesh. Keep
+    // walls, textured materials and elevated surfaces out of this heuristic.
+    if (material.texture) return false;
+    geometry.computeBoundingBox();
+    const { min, max } = geometry.boundingBox;
+    if (Math.abs(min.y) > 1 || max.y - min.y > .05 || max.x - min.x < 8 || max.z - min.z < 8) return false;
+    const colors = geometry.getAttribute("color").array;
+    return colors.every(channel => channel <= .08);
+  }
+
+  function softenShadow(material) {
+    const shadow = material.clone();
+    shadow.opacity = Math.min(material.opacity, .3);
+    shadow.alphaTest = .01;
+    shadow.transparent = true;
+    shadow.depthWrite = false;
+    shadow.forceSinglePass = true;
+    shadow.polygonOffset = true;
+    shadow.polygonOffsetFactor = -1;
+    shadow.polygonOffsetUnits = -1;
+    return shadow;
+  }
+
+  function model(data, external, { prop = false } = {}) {
     const blocks = sections(data);
     const internal = textureBank(blocks.get("TEX0"));
     const mdl = blocks.get("MDL0");
@@ -304,6 +334,7 @@ const Nitro3D = (() => {
           alphaTest: .26, transparent: mat.alpha > 0 && mat.alpha < 31
         });
       });
+      const shadows = new Map();
       const states = new Map();
       const composed = [];
       const identity = new THREE.Matrix4();
@@ -326,11 +357,20 @@ const Nitro3D = (() => {
         else if (cmd === 5) {
           const shape = shapes[m.getUint8(at++)];
           const mat = materials[material];
-          if (shape === undefined || !mat) continue;
+          if (shape === undefined || !mat || (mat.shadowMode && mat.polygonId === 0)) continue;
           const start = shape + m.getUint32(shape + 8, LE);
           const length = m.getUint32(shape + 12, LE);
           const geometry = displayList(viewOf(m, start, length), stack || active, scale / fixed, mat, states);
-          if (geometry) result.add(new THREE.Mesh(geometry, rendered[material]));
+          if (!geometry) continue;
+          const groundShadow = mat.shadowMode || shadowName.test(mat.name)
+            || shadowName.test(mat.texture || "") || (prop && isDarkFootprint(geometry, mat));
+          if (groundShadow && !shadows.has(material)) shadows.set(material, softenShadow(rendered[material]));
+          const mesh = new THREE.Mesh(geometry, groundShadow ? shadows.get(material) : rendered[material]);
+          if (groundShadow) {
+            mesh.userData.groundShadow = true;
+            mesh.renderOrder = -1;
+          }
+          result.add(mesh);
         } else if (cmd === 6) {
           const node = m.getUint8(at++), parent = m.getUint8(at++);
           at++;

@@ -134,7 +134,7 @@ const MapScene = (() => {
       if (!models.has(id)) {
         const definition = propDefinitions.get(id);
         try {
-          models.set(id, definition ? Nitro3D.model(definition.data, propTex) : null);
+          models.set(id, definition ? Nitro3D.model(definition.data, propTex, { prop: true }) : null);
         } catch {
           models.set(id, null);
         }
@@ -157,7 +157,7 @@ const MapScene = (() => {
         if (ground.userData.unboundTextures) issues.add("alcune texture del terreno");
         ground.position.set(chunk.x + 16, 0, chunk.z + 16);
         ground.scale.setScalar(1 / tile);
-        for (const mesh of ground.children) addGrid(mesh.material);
+        for (const mesh of ground.children) if (!mesh.userData.groundShadow) addGrid(mesh.material);
         map.add(ground);
         for (const prop of props) {
           const object = propModel(prop.id);
@@ -239,8 +239,8 @@ const MapScene = (() => {
       const key = `${x}:${z}`;
       if (!heightCache.has(key)) {
         ray.set(new THREE.Vector3(x, 100, z), new THREE.Vector3(0, -1, 0));
-        const hits = ray.intersectObject(map, true);
-        heightCache.set(key, hits.length ? hits[0].point.y : null);
+        const hit = ray.intersectObject(map, true).find(entry => !entry.object.userData.groundShadow);
+        heightCache.set(key, hit?.point.y ?? null);
       }
       return heightCache.get(key) ?? fallback;
     }
@@ -315,14 +315,15 @@ const MapScene = (() => {
       },
       cell(x, y) {
         spatialRay(x, y);
-        const point = ray.intersectObject(map, true)[0]?.point || anchor(x, y);
+        const hit = ray.intersectObject(map, true).find(entry => !entry.object.userData.groundShadow);
+        const point = hit?.point || anchor(x, y);
         return point ? { x: Math.floor(point.x), z: Math.floor(point.z) } : null;
       },
       actor(x, y) {
         spatialRay(x, y);
         const hit = ray.intersectObjects([...actors.values()])[0];
         if (!hit) return null;
-        const wall = ray.intersectObjects([map, objects], true)[0];
+        const wall = ray.intersectObjects([map, objects], true).find(entry => !entry.object.userData.groundShadow);
         if (wall && wall.distance + .1 < hit.distance) return null;
         for (const [actor, art] of actors) if (art === hit.object) return actor;
         return null;
