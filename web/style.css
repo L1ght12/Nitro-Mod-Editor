@@ -150,6 +150,9 @@ select, input[type="text"] {
 }
 canvas { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
 canvas.is-moving { cursor: grabbing; }
+.scene { position: absolute; inset: 0; pointer-events: none; }
+#map { position: relative; }
+.mode { white-space: nowrap; padding-inline: 5px; }
 .map-message {
   position: absolute;
   top: 12px;

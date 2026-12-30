@@ -6,7 +6,10 @@
   <meta name="theme-color" content="#131b18">
   <title>Editor mod</title>
   <link rel="stylesheet" href="style.css">
+  <script defer src="vendor/three.min.js"></script>
   <script defer src="rom.js"></script>
+  <script defer src="nitro3d.js"></script>
+  <script defer src="scene.js"></script>
   <script defer src="pack.js"></script>
   <script defer src="editor.js"></script>
 </head>
@@ -45,16 +48,18 @@
           </div>
         </header>
         <div class="board">
-          <canvas id="map" aria-label="Griglia della mappa. Usa la lista e le frecce per spostare un personaggio con la tastiera."></canvas>
+          <canvas id="scene" class="scene" aria-hidden="true" hidden></canvas>
+          <canvas id="map" aria-label="Vista della mappa. Usa la lista e le frecce per spostare un personaggio con la tastiera."></canvas>
           <span id="map-message" class="map-message" hidden></span>
         </div>
         <footer class="map-footer">
-          <div class="legend">
+          <div class="legend" id="grid-legend">
             <span><i class="swatch walk"></i>Calpestabile</span>
             <span><i class="swatch block"></i>Ostacolo</span>
             <span><i class="swatch water"></i>Acqua</span>
             <span><i class="swatch warp"></i>Passaggio</span>
           </div>
+          <button type="button" class="text-button mode" id="view-mode" hidden>Vista 3D</button>
           <span id="hover-coordinates"></span>
         </footer>
       </section>
@@ -62,7 +67,7 @@
       <aside class="inspector">
         <section class="card">
           <div class="section-title"><h2>Personaggi</h2><span id="actor-count" class="counter"></span></div>
-          <p class="hint">Scegli un personaggio. Trascinalo oppure tocca una casella libera.</p>
+          <p id="controls-hint" class="hint">Scegli un personaggio. Trascinalo oppure tocca una casella libera.</p>
           <div id="actors" class="actor-list" role="group" aria-label="Personaggi della zona"></div>
           <div id="selection" class="selection" hidden>
             <div class="section-title">

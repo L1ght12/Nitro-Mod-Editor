@@ -107,6 +107,8 @@ const Rom = (() => {
         uid: view.getUint16(offset, true),
         model: view.getUint16(offset + 2, true),
         flag: view.getUint16(offset + 8, true),
+        direction: view.getUint16(offset + 12, true),
+        y: view.getInt32(offset + 32, true) / 65536,
         x: view.getUint16(offset + 28, true),
         z: view.getUint16(offset + 30, true)
       });
@@ -171,14 +173,20 @@ const Rom = (() => {
       read(file, header.getUint32(0x48, true), fatLength)
     ]);
 
-    const arcs = Object.fromEntries(await Promise.all(Object.entries(archivePaths).map(async ([name, path]) => {
-      const offset = 8 * fileId(fnt, path);
-      check(offset + 8 <= fat.byteLength);
-      const start = fat.getUint32(offset, true);
-      const end = fat.getUint32(offset + 4, true);
-      check(end > start && end <= file.size);
-      return [name, await archive(file.slice(start, end))];
-    })));
+    const archives = new Map();
+    function resourceArchive(path) {
+      if (!archives.has(path)) {
+        const offset = 8 * fileId(fnt, path);
+        check(offset + 8 <= fat.byteLength);
+        const start = fat.getUint32(offset, true);
+        const end = fat.getUint32(offset + 4, true);
+        check(end > start && end <= file.size);
+        archives.set(path, archive(file.slice(start, end)));
+      }
+      return archives.get(path);
+    }
+    const arcs = Object.fromEntries(await Promise.all(Object.entries(archivePaths).map(async ([name, path]) =>
+      [name, await resourceArchive(path)])));
 
     const headers = await arcs.headers.member(0, 48 * 616);
     check(headers.byteLength > 0 && headers.byteLength % 48 === 0 && headers.byteLength <= 48 * 615);
@@ -193,7 +201,9 @@ const Rom = (() => {
       const eventId = headers.getUint16(offset + 0x16, true);
       const matrixId = headers.getUint16(offset + 4, true);
       if (eventId >= arcs.events.count || matrixId >= arcs.matrix.count) continue;
-      zones.push({ id, actualId, eventId, matrixId, name: names[id] || `Zona ${id}` });
+      const areaId = headers.getUint16(offset + 2, true);
+      const cameraId = headers.getUint16(offset + 0x1c, true) >>> 9;
+      zones.push({ id, actualId, eventId, matrixId, areaId, cameraId, name: names[id] || `Zona ${id}` });
     }
     const eventCounts = new Map();
     const eventIds = [...new Set(zones.map(zone => zone.eventId))];
@@ -214,11 +224,56 @@ const Rom = (() => {
         const chunks = readMatrix(matrix, zone.id, zone.actualId);
         for (let i = 0; i < chunks.length; i += 16) {
           await Promise.all(chunks.slice(i, i + 16).map(async chunk => {
-            chunk.tiles = chunk.terrainId < arcs.terrain.count
-              ? readTerrain(await arcs.terrain.member(chunk.terrainId, 2 ** 20)) : null;
+            const bytes = chunk.terrainId < arcs.terrain.count
+              ? await arcs.terrain.member(chunk.terrainId, 2 ** 20) : null;
+            chunk.tiles = bytes ? readTerrain(bytes) : null;
+            if (zone.id === 427) chunk.sceneBytes = bytes;
           }));
         }
         return { ...zone, ...events.get(zone.eventId), chunks };
+      },
+      async loadScene(zone) {
+        check(zone.id === 427, "La vista 3D è disponibile ad Alisopoli.");
+        const area = await (await resourceArchive("a/0/1/3")).member(0, 4090);
+        const offset = zone.areaId * 10;
+        check(offset + 10 <= area.byteLength);
+        const bundleId = area.getUint16(offset, true);
+        const textureId = area.getUint16(offset + 2, true);
+        const exterior = Boolean(area.getUint8(offset + 6));
+        const optional = async (path, id, limit) => {
+          try {
+            const arc = await resourceArchive(path);
+            return await arc.member(id, limit);
+          } catch {
+            return null;
+          }
+        };
+        const [textures, propTextures, props, camera, config] = await Promise.all([
+          optional("a/0/1/4", textureId, 5 * 2 ** 20),
+          optional(exterior ? "a/1/7/4" : "a/1/7/5", bundleId, 5 * 2 ** 20),
+          optional(exterior ? "a/2/2/5" : "a/2/2/6", bundleId, 12 * 2 ** 20),
+          optional("a/0/5/9", 0, 128 * 44),
+          optional("a/0/4/7", 0, 256 * 1024)
+        ]);
+        const chunks = zone.chunks.filter(chunk => chunk.sceneBytes)
+          .map(chunk => ({ x: chunk.x, z: chunk.z, data: chunk.sceneBytes }));
+        const byModel = new Map();
+        async function character(actor) {
+          if (!config) return null;
+          const id = actor.model;
+          const index = id < 0x179 ? id : id >= 0x1000 && id < 0x126c ? id - 0x1000 + 0x179
+            : id >= 0x2000 && id < 0x200b ? id - 0x2000 + 0x3e5 : -1;
+          const at = 4 + index * 28;
+          if (index < 0 || at + 28 > config.byteLength) return null;
+          const size = [32, 16, 64][config.getUint8(at + 7)];
+          const controller = config.getUint8(at + 9);
+          const resource = config.getUint16(at + 16, true);
+          if (!size) return null;
+          if (!byModel.has(resource)) byModel.set(resource, optional("a/0/4/8", resource, 2 ** 20));
+          const data = await byModel.get(resource);
+          return data ? { data, size, controller } : null;
+        }
+        return { textures, propTextures, props, camera, chunks, character };
       }
     };
   }

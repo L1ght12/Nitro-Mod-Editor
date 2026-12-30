@@ -1,0 +1,364 @@
+"use strict";
+
+const MapScene = (() => {
+  const tile = 16;
+  const radians = Nitro3D.fullTurn / 65536;
+  const rgba = color => new THREE.Color(color);
+
+  function preset(data, id) {
+    const at = id * 44;
+    if (!data || at + 44 > data.byteLength) {
+      return { distance: 23, yaw: 0, pitch: .6, fov: 36, x: 0, y: 0, z: 0, approximate: true };
+    }
+    const distance = data.getInt32(at, true) / tile;
+    const fov = data.getUint16(at + 18, true) * 720 / 65536;
+    if (distance < 1 || fov < 3 || fov > 130) return preset(null, 0);
+    return {
+      distance, fov,
+      yaw: (data.getUint32(at + 8, true) & 0xffff) * radians,
+      pitch: (data.getUint32(at + 4, true) & 0xffff) * radians,
+      x: data.getInt32(at + 32, true) / 65536,
+      y: data.getInt32(at + 36, true) / 65536,
+      z: data.getInt32(at + 40, true) / 65536,
+      approximate: false
+    };
+  }
+
+  function unpackChunk(data) {
+    const magic = data.getUint16(0, true);
+    if (magic !== 0x4257 && magic !== 0x4347) throw new Error("Formato del blocco non supportato.");
+    const header = magic === 0x4257 ? 12 : 16;
+    const model = data.getUint32(4, true);
+    const terrain = data.getUint32(8, true);
+    const start = data.getUint32(header, true);
+    const end = data.getUint32(header + 4, true);
+    const props = [];
+    if (start < end && end <= data.byteLength) {
+      const count = data.getUint32(start, true);
+      if (count <= 128 && start + 4 + 16 * count <= end) {
+        for (let i = 0; i < count; i++) {
+          const at = start + 4 + 16 * i;
+          props.push({
+            x: data.getInt32(at, true) / 65536,
+            y: data.getInt32(at + 4, true) / 65536,
+            z: -data.getInt32(at + 8, true) / 65536,
+            rotation: data.getUint16(at + 12, true) * radians,
+            id: (data.getUint8(at + 14) << 8) | data.getUint8(at + 15)
+          });
+        }
+      }
+    }
+    return { data: Nitro3D.viewOf(data, model, terrain - model), props };
+  }
+
+  function bundle(data) {
+    const entries = new Map();
+    if (!data || data.byteLength < 4) return entries;
+    const count = data.getUint8(2) >>> 1;
+    if (data.byteLength < 4 + count * 8) return entries;
+    for (let i = 0; i < count; i++) {
+      const at = data.getUint32(4 + i * 4, true);
+      const model = data.getUint32(4 + (count + i) * 4, true);
+      if (at + 12 > data.byteLength || model + 16 > data.byteLength) continue;
+      const length = data.getUint32(model + 8, true);
+      if (length <= 16 || model + length > data.byteLength) continue;
+      entries.set(data.getUint16(at, true), {
+        data: Nitro3D.viewOf(data, model, length),
+        doorId: data.getUint16(at + 4, true),
+        doorX: data.getInt16(at + 6, true) / tile,
+        doorY: data.getInt16(at + 8, true) / tile,
+        doorZ: data.getInt16(at + 10, true) / tile
+      });
+    }
+    return entries;
+  }
+
+  function addGrid(material) {
+    material.onBeforeCompile = shader => {
+      shader.vertexShader = "varying vec3 worldTile;\n" + shader.vertexShader;
+      shader.vertexShader = shader.vertexShader.replace("#include <project_vertex>",
+        "worldTile = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#include <project_vertex>");
+      shader.fragmentShader = "varying vec3 worldTile;\n" + shader.fragmentShader;
+      shader.fragmentShader = shader.fragmentShader.replace("#include <color_fragment>", `
+        #include <color_fragment>
+        vec2 shift = abs(fract(worldTile.xz - 0.5) - 0.5);
+        vec2 span = fwidth(worldTile.xz);
+        vec2 lines = vec2(1.0) - smoothstep(span * 0.6, span * 1.2 + 0.0001, shift);
+        float mask = 1.0 - smoothstep(0.13, 0.23, max(span.x, span.y));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.15, 0.23, 0.16), max(lines.x, lines.y) * mask * 0.25);
+      `);
+    };
+    material.needsUpdate = true;
+  }
+
+  function numberedSprite(uid) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 64;
+    const ctx = canvas.getContext("2d");
+    ctx.beginPath();
+    ctx.arc(32, 32, 27, 0, Math.PI * 2);
+    ctx.fillStyle = "#c4ee88";
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "#20321b";
+    ctx.stroke();
+    ctx.fillStyle = "#172219";
+    ctx.font = "bold 28px system-ui";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(String(uid), 32, 33);
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    return texture;
+  }
+
+  async function load(canvas, rom, zone) {
+    const source = await rom.loadScene(zone);
+    const issues = new Set();
+    function decodeTextures(data, label) {
+      if (!data) { issues.add(label); return null; }
+      try {
+        return Nitro3D.textures(data);
+      } catch {
+        issues.add(label);
+        return null;
+      }
+    }
+    const tex = decodeTextures(source.textures, "texture del terreno");
+    const propTex = decodeTextures(source.propTextures, "texture degli edifici");
+    const propDefinitions = bundle(source.props);
+    const map = new THREE.Group();
+    const objects = new THREE.Group();
+    const models = new Map();
+    const propModel = id => {
+      if (!models.has(id)) {
+        const definition = propDefinitions.get(id);
+        try {
+          models.set(id, definition ? Nitro3D.model(definition.data, propTex) : null);
+        } catch {
+          models.set(id, null);
+        }
+      }
+      return models.get(id);
+    };
+    function place(object, x, y, z, rotation) {
+      const prop = object.clone(true);
+      prop.position.set(x, y, z);
+      prop.rotation.y = rotation;
+      prop.scale.setScalar(1 / tile);
+      objects.add(prop);
+    }
+    for (const chunk of source.chunks) {
+      try {
+        const { data, props } = unpackChunk(chunk.data);
+        const ground = Nitro3D.model(data, tex);
+        if (!ground.children.length) throw new Error("Blocco senza geometrie.");
+        if (ground.userData.unboundTextures) issues.add("alcune texture del terreno");
+        ground.position.set(chunk.x + 16, 0, chunk.z + 16);
+        ground.scale.setScalar(1 / tile);
+        for (const mesh of ground.children) addGrid(mesh.material);
+        map.add(ground);
+        for (const prop of props) {
+          const object = propModel(prop.id);
+          if (!object?.children.length) { issues.add("alcuni edifici e oggetti"); continue; }
+          if (object.userData.unboundTextures) issues.add("alcune texture degli edifici");
+          const x = chunk.x + 16 + prop.x, z = chunk.z + 16 + prop.z;
+          place(object, x, prop.y, z, prop.rotation);
+          const definition = propDefinitions.get(prop.id);
+          if (definition && definition.doorId !== 0xffff) {
+            const door = propModel(definition.doorId);
+            if (door) place(door, x + definition.doorX, prop.y + definition.doorY, z + definition.doorZ, prop.rotation);
+          }
+        }
+      } catch (error) {
+        console.info("Blocco di Alisopoli", chunk.x, chunk.z, error.message);
+        issues.add("alcuni blocchi");
+      }
+    }
+    if (!map.children.length) {
+      throw new Error("La geometria di Alisopoli non è stata riconosciuta in questa ROM.");
+    }
+
+    const actors = new Map();
+    let spriteCount = 0;
+    for (const actor of zone.actors) {
+      let image = null;
+      let size = .7;
+      try {
+        const sourceArt = await source.character(actor);
+        if (sourceArt) {
+          image = Nitro3D.sprite(sourceArt.data, sourceArt.size, actor.direction, sourceArt.controller);
+          if (image) { size = sourceArt.size * 1.75 / 32; spriteCount++; }
+        }
+      } catch {
+        // The numerical marker remains editable if the graphic uses a different resource layout.
+      }
+      const art = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: image || numberedSprite(actor.uid), alphaTest: .28, transparent: true
+      }));
+      art.center.set(.5, image ? .05 : .25);
+      art.scale.set(size, size, 1);
+      actors.set(actor, art);
+    }
+    if (spriteCount < zone.actors.length) issues.add("alcuni sprite");
+
+    const webgl = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
+    webgl.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    const scene = new THREE.Scene();
+    scene.background = rgba("#1c2822");
+    scene.add(map, objects, ...actors.values());
+    const cameraSetup = preset(source.camera, zone.cameraId);
+    if (cameraSetup.approximate) issues.add("preset della telecamera");
+    const camera = new THREE.PerspectiveCamera(cameraSetup.fov, 1, .2, 400);
+    const ray = new THREE.Raycaster();
+    const ndc = new THREE.Vector2();
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const groundPoint = new THREE.Vector3();
+    const eye = new THREE.Vector3();
+    const selection = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-.48, 0, -.48), new THREE.Vector3(-.48, 0, .48),
+        new THREE.Vector3(.48, 0, .48), new THREE.Vector3(.48, 0, -.48)
+      ]), new THREE.LineBasicMaterial({ color: "#ecffc6" })
+    );
+    scene.add(selection);
+    scene.updateMatrixWorld(true);
+    const bounds = {
+      x0: Math.min(...zone.chunks.map(chunk => chunk.x)), x1: Math.max(...zone.chunks.map(chunk => chunk.x)) + 32,
+      z0: Math.min(...zone.chunks.map(chunk => chunk.z)), z1: Math.max(...zone.chunks.map(chunk => chunk.z)) + 32
+    };
+    const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
+    const startingActor = zone.actors.find(actor => actor.uid === 4) || zone.actors[0];
+    const target = new THREE.Vector3();
+    const heightCache = new Map();
+    let width = 1, height = 1, zoom = 1;
+
+    function groundHeight(x, z, fallback = 0) {
+      const key = `${x}:${z}`;
+      if (!heightCache.has(key)) {
+        ray.set(new THREE.Vector3(x, 100, z), new THREE.Vector3(0, -1, 0));
+        const hits = ray.intersectObject(map, true);
+        heightCache.set(key, hits.length ? hits[0].point.y : null);
+      }
+      return heightCache.get(key) ?? fallback;
+    }
+
+    function updateCamera() {
+      const pitch = cameraSetup.pitch, yaw = cameraSetup.yaw;
+      const cosine = Math.max(.125, Math.abs(Math.cos(pitch)));
+      eye.set(Math.sin(yaw) * cosine, Math.sin(pitch), Math.cos(yaw) * cosine);
+      eye.normalize().multiplyScalar(cameraSetup.distance / zoom);
+      camera.position.copy(target).add(eye);
+      camera.lookAt(target.x + cameraSetup.x, target.y + cameraSetup.y, target.z + cameraSetup.z);
+      camera.updateMatrixWorld();
+    }
+
+    function spatialRay(x, y) {
+      ndc.set(2 * x / width - 1, 1 - 2 * y / height);
+      ray.setFromCamera(ndc, camera);
+    }
+
+    function anchor(x, y) {
+      spatialRay(x, y);
+      plane.constant = -target.y;
+      return ray.ray.intersectPlane(plane, groundPoint)?.clone() || null;
+    }
+
+    function moveTarget(dx, dz) {
+      target.x = clamp(target.x + dx, bounds.x0 + .5, bounds.x1 - .5);
+      target.z = clamp(target.z + dz, bounds.z0 + .5, bounds.z1 - .5);
+      updateCamera();
+    }
+
+    const controller = {
+      issues: [...issues],
+      reset() {
+        target.set(startingActor?.x + .5 || (bounds.x0 + bounds.x1) / 2, startingActor?.y || 0,
+          startingActor?.z + .5 || (bounds.z0 + bounds.z1) / 2);
+        zoom = 1;
+        updateCamera();
+      },
+      focus(pos) {
+        target.set(pos.x + .5, groundHeight(pos.x + .5, pos.z + .5, pos.y || target.y), pos.z + .5);
+        zoom = Math.max(zoom, 1);
+        updateCamera();
+      },
+      fit() {
+        target.set((bounds.x0 + bounds.x1) / 2, target.y, (bounds.z0 + bounds.z1) / 2);
+        const span = Math.max((bounds.x1 - bounds.x0) / camera.aspect, bounds.z1 - bounds.z0);
+        const normalHeight = 2 * cameraSetup.distance * Math.tan(cameraSetup.fov * Math.PI / 360);
+        zoom = Math.min(1, normalHeight / span * .9);
+        updateCamera();
+      },
+      resize(w, h) {
+        if (w === width && h === height) return;
+        width = w;
+        height = h;
+        webgl.setSize(w, h, false);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        updateCamera();
+      },
+      anchor,
+      pan(point, x, y) {
+        if (!point) return;
+        const next = anchor(x, y);
+        if (next) moveTarget(point.x - next.x, point.z - next.z);
+      },
+      zoom(factor, x = width / 2, y = height / 2) {
+        const before = anchor(x, y);
+        zoom = clamp(zoom * factor, .08, 3.8);
+        updateCamera();
+        if (before) this.pan(before, x, y);
+      },
+      cell(x, y) {
+        spatialRay(x, y);
+        const point = ray.intersectObject(map, true)[0]?.point || anchor(x, y);
+        return point ? { x: Math.floor(point.x), z: Math.floor(point.z) } : null;
+      },
+      actor(x, y) {
+        spatialRay(x, y);
+        const hit = ray.intersectObjects([...actors.values()])[0];
+        if (!hit) return null;
+        const wall = ray.intersectObjects([map, objects], true)[0];
+        if (wall && wall.distance + .1 < hit.distance) return null;
+        for (const [actor, art] of actors) if (art === hit.object) return actor;
+        return null;
+      },
+      draw(position, selected, ghost, blocked) {
+        for (const [actor, art] of actors) {
+          const pos = position(actor);
+          const x = pos.x + .5, z = pos.z + .5;
+          const y = pos === actor ? actor.y || 0 : groundHeight(x, z, actor.y || 0);
+          art.position.set(x, y + .05, z);
+        }
+        selection.visible = Boolean(selected);
+        if (selected) {
+          const pos = ghost || position(selected);
+          const x = pos.x + .5, z = pos.z + .5;
+          selection.position.set(x, groundHeight(x, z, selected.y || 0) + .05, z);
+          selection.material.color.set(blocked ? "#ffa597" : "#ecffc6");
+        }
+        webgl.render(scene, camera);
+      },
+      dispose() {
+        const geometries = new Set(), materials = new Set(), textures = new Set();
+        scene.traverse(object => {
+          if (object.geometry) geometries.add(object.geometry);
+          if (object.material) materials.add(object.material);
+        });
+        for (const mat of materials) {
+          if (mat.map) textures.add(mat.map);
+          mat.dispose();
+        }
+        for (const texture of textures) texture.dispose();
+        for (const geometry of geometries) geometry.dispose();
+        webgl.dispose();
+      }
+    };
+    controller.reset();
+    return controller;
+  }
+
+  return { load };
+})();

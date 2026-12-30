@@ -4,7 +4,7 @@ const ui = Object.fromEntries([
   "welcome", "workspace", "open-rom", "welcome-open", "rom-file", "rom-title", "zone", "map",
   "map-fit", "zoom-in", "zoom-out", "map-message", "hover-coordinates", "actors", "actor-count",
   "selection", "actor-title", "actor-position", "move-controls", "revert", "mod-name",
-  "change-count", "export", "feedback"
+  "change-count", "export", "feedback", "scene", "view-mode", "controls-hint", "grid-legend"
 ].map(id => [id, document.getElementById(id)]));
 
 const ctx = ui.map.getContext("2d");
@@ -22,6 +22,11 @@ let ghost = null;
 let request = 0;
 let feedbackTimer;
 let drawQueued = false;
+let scene3D = null;
+let use3D = false;
+let flatNotice = "";
+const contacts = new Map();
+let pinching = false;
 
 function feedback(message, error = false) {
   clearTimeout(feedbackTimer);
@@ -89,7 +94,8 @@ function actorName(actor) {
 
 function selectActor(actor, focus = false) {
   selected = actor;
-  if (focus) {
+  if (focus && use3D) scene3D.focus(position(actor));
+  if (focus && !use3D) {
     const current = position(actor);
     camera.x = current.x + .5;
     camera.z = current.z + .5;
@@ -173,6 +179,7 @@ function resize() {
   ui.map.height = Math.round(height * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.imageSmoothingEnabled = false;
+  if (use3D) scene3D.resize(width, height);
   redraw();
 }
 
@@ -205,6 +212,11 @@ function redraw() {
 function paint() {
   ctx.clearRect(0, 0, width, height);
   if (!zone) return;
+  if (use3D) {
+    const blocked = ghost && selected && placementError(selected, ghost.x, ghost.z);
+    scene3D.draw(position, selected, ghost, blocked);
+    return;
+  }
   const scale = camera.scale;
   const size = Rom.chunkSize;
   const left = cell(0, 0);
@@ -268,12 +280,40 @@ function paint() {
   }
 }
 
+function mapNotice(message) {
+  ui["map-message"].textContent = message;
+  ui["map-message"].hidden = !message;
+}
+
+function viewMode(active) {
+  use3D = active;
+  ui.scene.hidden = !active;
+  ui["grid-legend"].hidden = active;
+  ui["view-mode"].textContent = active ? "Vista griglia" : "Vista 3D";
+  ui["controls-hint"].textContent = active
+    ? "Trascina lo sfondo per esplorare. Trascina un NPC o usa le frecce per spostarlo."
+    : "Scegli un personaggio. Trascinalo oppure tocca una casella libera.";
+  ui["hover-coordinates"].textContent = "";
+  mapNotice(active
+    ? (scene3D.issues.length ? `Anteprima parziale · ${scene3D.issues.join(", ")}` : "")
+    : flatNotice);
+  resize();
+  redraw();
+}
+
 async function changeZone(zoneId) {
   const version = ++request;
+  if (scene3D) scene3D.dispose();
+  scene3D = null;
+  flatNotice = "";
+  viewMode(false);
+  ui["view-mode"].hidden = true;
   zone = null;
   selected = null;
   ghost = null;
   pointer = null;
+  contacts.clear();
+  pinching = false;
   chunks = new Map();
   refreshActors();
   redraw();
@@ -288,13 +328,34 @@ async function changeZone(zoneId) {
     if (!zone.chunks.length) notes.push("Griglia del terreno indisponibile per questa zona.");
     else if (zone.chunks.some(chunk => !chunk.tiles)) notes.push("Percorribilità parziale.");
     if (zone.rails) notes.push(`${zone.rails} NPC su binario esclusi.`);
-    ui["map-message"].textContent = notes.join(" ");
-    ui["map-message"].hidden = !notes.length;
+    flatNotice = notes.join(" ");
+    mapNotice(flatNotice);
     refreshActors();
     resize();
     fit();
+    if (zone.id === 427) {
+      // The grid remains available while the selected ROM's models load.
+      prepareScene(version, rom, zone);
+    }
   } catch (error) {
     if (version === request) ui["map-message"].textContent = error.message;
+  }
+}
+
+async function prepareScene(version, currentRom, currentZone) {
+  mapNotice("Lettura della vista 3D di Alisopoli…");
+  try {
+    const next = await MapScene.load(ui.scene, currentRom, currentZone);
+    if (version !== request) { next.dispose(); return; }
+    scene3D = next;
+    ui["view-mode"].hidden = false;
+    viewMode(true);
+    if (selected) scene3D.focus(position(selected));
+  } catch (error) {
+    if (version !== request) return;
+    console.info("Vista 3D di Alisopoli", error.message);
+    flatNotice = `Vista 3D indisponibile. ${error.message}`;
+    mapNotice(flatNotice);
   }
 }
 
@@ -328,7 +389,12 @@ function pickRom() {
   }
 }
 
-function zoom(factor) {
+function zoom(factor, x, y) {
+  if (use3D) {
+    scene3D.zoom(factor, x, y);
+    redraw();
+    return;
+  }
   camera.scale = Math.min(60, Math.max(2, camera.scale * factor));
   redraw();
 }
@@ -340,6 +406,7 @@ function pointerPosition(event) {
 
 function hitActor(x, y) {
   if (!zone) return null;
+  if (use3D) return scene3D.actor(x, y);
   let hit = null;
   let range = Math.max(11, camera.scale * .53);
   for (const actor of zone.actors) {
@@ -353,25 +420,64 @@ function hitActor(x, y) {
   return hit;
 }
 
+function tileAtScreen(x, y) {
+  return use3D ? scene3D.cell(x, y) : cell(x, y);
+}
+
+function pinchGeometry() {
+  const [a, b] = contacts.values();
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, span: Math.hypot(a.x - b.x, a.y - b.y) };
+}
+
 ui.map.addEventListener("pointerdown", event => {
-  if (!zone || pointer || event.button !== 0) return;
+  if (!zone || event.button !== 0 || contacts.size >= 2) return;
   const start = pointerPosition(event);
-  const actor = hitActor(start.x, start.y);
-  pointer = { id: event.pointerId, start, actor, x: camera.x, z: camera.z, moved: false };
+  contacts.set(event.pointerId, start);
   ui.map.setPointerCapture(event.pointerId);
+  if (contacts.size === 2) {
+    pinching = true;
+    pointer = ghost = null;
+    redraw();
+    return;
+  }
+  const actor = hitActor(start.x, start.y);
+  pointer = { id: event.pointerId, start, actor, x: camera.x, z: camera.z, moved: false,
+    anchor: use3D ? scene3D.anchor(start.x, start.y) : null };
   if (actor) selectActor(actor);
 });
 
 ui.map.addEventListener("pointermove", event => {
   const { x, y } = pointerPosition(event);
-  const here = cell(x, y);
-  ui["hover-coordinates"].textContent = terrainAt(here.x, here.z) >= 0 ? `X ${here.x} · Z ${here.z}` : "";
-  if (pointer?.id !== event.pointerId) return;
+  if (contacts.size === 2 && contacts.has(event.pointerId)) {
+    const old = pinchGeometry();
+    contacts.set(event.pointerId, { x, y });
+    const next = pinchGeometry();
+    if (old.span > 3 && next.span > 3) {
+      if (use3D) {
+        const point = scene3D.anchor(old.x, old.y);
+        zoom(next.span / old.span, old.x, old.y);
+        scene3D.pan(point, next.x, next.y);
+      } else {
+        zoom(next.span / old.span);
+      }
+    }
+    return;
+  }
+  if (contacts.has(event.pointerId)) contacts.set(event.pointerId, { x, y });
+  if (pointer?.id !== event.pointerId) {
+    if (!pinching) {
+      const here = tileAtScreen(x, y);
+      ui["hover-coordinates"].textContent = here && terrainAt(here.x, here.z) >= 0
+        ? `X ${here.x} · Z ${here.z}` : "";
+    }
+    return;
+  }
   const dx = x - pointer.start.x, dy = y - pointer.start.y;
   if (!pointer.moved && Math.hypot(dx, dy) < 6) return;
   pointer.moved = true;
   ui.map.classList.add("is-moving");
-  if (pointer.actor) ghost = here;
+  if (pointer.actor) ghost = tileAtScreen(x, y);
+  else if (use3D) scene3D.pan(pointer.anchor, x, y);
   else {
     camera.x = pointer.x - dx / camera.scale;
     camera.z = pointer.z - dy / camera.scale;
@@ -380,11 +486,16 @@ ui.map.addEventListener("pointermove", event => {
 });
 
 function release(event, canceled) {
-  if (pointer?.id !== event.pointerId) return;
-  const { x, y } = pointerPosition(event);
-  const drop = cell(x, y);
-  if (!canceled && ((pointer.actor && pointer.moved) || (!pointer.actor && !pointer.moved))) {
-    move(selected, drop.x, drop.z);
+  contacts.delete(event.pointerId);
+  if (!contacts.size) pinching = false;
+  if (pointer?.id !== event.pointerId) {
+    if (!contacts.size) ui.map.classList.remove("is-moving");
+    return;
+  }
+  if (!canceled && ((pointer.actor && pointer.moved) || (!use3D && !pointer.actor && !pointer.moved))) {
+    const { x, y } = pointerPosition(event);
+    const drop = tileAtScreen(x, y);
+    if (drop) move(selected, drop.x, drop.z);
   }
   pointer = ghost = null;
   ui.map.classList.remove("is-moving");
@@ -397,7 +508,8 @@ ui.map.addEventListener("pointerleave", () => { ui["hover-coordinates"].textCont
 ui.map.addEventListener("wheel", event => {
   if (!zone) return;
   event.preventDefault();
-  zoom(event.deltaY < 0 ? 1.15 : 1 / 1.15);
+  const point = pointerPosition(event);
+  zoom(event.deltaY < 0 ? 1.15 : 1 / 1.15, point.x, point.y);
 }, { passive: false });
 
 ui["move-controls"].addEventListener("click", event => {
@@ -443,7 +555,13 @@ ui["rom-file"].addEventListener("change", event => {
 ui.zone.addEventListener("change", () => changeZone(Number(ui.zone.value)));
 ui["zoom-in"].addEventListener("click", () => zoom(1.25));
 ui["zoom-out"].addEventListener("click", () => zoom(.8));
-ui["map-fit"].addEventListener("click", fit);
+ui["map-fit"].addEventListener("click", () => {
+  if (use3D) { scene3D.fit(); redraw(); }
+  else fit();
+});
+ui["view-mode"].addEventListener("click", () => {
+  if (scene3D) viewMode(!use3D);
+});
 ui.revert.addEventListener("click", () => {
   if (selected) move(selected, selected.x, selected.z);
 });

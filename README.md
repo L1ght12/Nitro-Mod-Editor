@@ -28,3 +28,14 @@ un JDK e `zip` disponibili, esegui `./build-android.sh`. Il percorso
 predefinito dell'APK è `build/Editor-Mod-Android.apk`, firmato con una chiave
 locale di prova. Il progetto usa le definizioni dei formati documentate in
 `tools/atlas.py` e `docs/mods.md` del progetto Nitro-Native.
+
+## Anteprima 3D di Alisopoli
+
+La vista 3D si apre selezionando Alisopoli (zona 427). Legge i modelli del
+terreno, gli oggetti della mappa, gli sprite supportati e la telecamera
+dalla ROM scelta. L'anteprima usa la variante base dell'area e gli sprite
+fermi. Il pulsante **Vista griglia** permette di confrontare le coordinate.
+Trascina lo sfondo per spostare la telecamera, le figure per riposizionare
+gli NPC e usa i pulsanti o il gesto con due dita per lo zoom. La vista 3D
+richiede WebGL. I formati non riconosciuti possono apparire come parti
+mancanti o come segnaposto numerati.
