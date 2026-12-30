@@ -48,9 +48,11 @@ modelli e i blocchi del terreno, senza un collegamento tra una casella e
 il singolo modello.
 
 In **Oggetti**, le caselle rosse sono i blocchi fissi della mappa e quelle
-arancioni sono i blocchi collegati al modello selezionato. L'editor ricava
-il contorno dalla base del modello e cerca le caselle bloccate della ROM
-entro quel contorno. Le caselle rivendicate da più modelli restano rosse.
+arancioni sono i blocchi collegati al modello selezionato. L'editor cerca
+le caselle bloccate della ROM lungo la sezione alla base del modello e
+delle sue parti, come una porta separata. Quando la sezione del corpo
+principale rimane aperta, usa il contorno convesso come stima.
+Le caselle rivendicate da più modelli restano rosse.
 Puoi trascinare il modello o usare le frecce e passare a **Vista griglia**
 per controllare le caselle liberate e quelle spostate, anche sotto gli
 edifici. Questa modalità è un'anteprima.

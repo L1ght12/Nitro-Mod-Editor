@@ -5,7 +5,7 @@ const PropCollisions = (() => {
   const key = (x, z) => `${x}:${z}`;
   const turn = (a, b, x, z) => (b.x - a.x) * (z - a.z) - (b.z - a.z) * (x - a.x);
 
-  function perimeter(points) {
+  function convexOutline(points) {
     points.sort((a, b) => a.x - b.x || a.z - b.z);
     function chain(ordered) {
       const path = [];
@@ -18,11 +18,42 @@ const PropCollisions = (() => {
     return [...chain(points), ...chain(points.reverse())];
   }
 
-  function baseCells(prop, bounds) {
+  function closedOutlines(segments) {
+    const nodes = new Map();
+    function node(point) {
+      const id = key(Math.round(point.x / epsilon), Math.round(point.z / epsilon));
+      if (!nodes.has(id)) nodes.set(id, { point, neighbours: new Set() });
+      return nodes.get(id);
+    }
+    for (const [a, b] of segments) {
+      const start = node(a), end = node(b);
+      if (start === end) continue;
+      start.neighbours.add(end);
+      end.neighbours.add(start);
+    }
+    const outlines = [];
+    const visited = new Set();
+    for (const start of nodes.values()) {
+      if (start.neighbours.size !== 2 || visited.has(start)) continue;
+      const points = [];
+      let prev = null, current = start;
+      while (current?.neighbours.size === 2 && !visited.has(current)) {
+        points.push(current.point);
+        visited.add(current);
+        const next = [...current.neighbours].find(other => other !== prev);
+        prev = current;
+        current = next;
+      }
+      if (current === start && points.length >= 3) outlines.push(points);
+    }
+    return outlines;
+  }
+
+  function sampleBase(part, y, useFallback) {
     const meshes = [];
     let lowest = Infinity;
-    prop.modelPart.updateWorldMatrix(true, true);
-    prop.modelPart.traverse(mesh => {
+    part.updateWorldMatrix(true, true);
+    part.traverse(mesh => {
       const vertices = mesh.geometry?.getAttribute("position");
       if (!vertices || mesh.userData.groundShadow) return;
       const points = [];
@@ -36,42 +67,106 @@ const PropCollisions = (() => {
 
     // Clip the mesh one model unit above its base to keep the wall line
     // and exclude upper walls and roof overhangs.
-    const limit = Math.max(prop.y, lowest) + 1 / 16;
+    const limit = Math.max(y, lowest) + 1 / 16;
     const contacts = [];
+    const faces = [];
+    const segments = [];
     for (const { points, indices } of meshes) {
       const count = indices ? indices.count : points.length;
       for (let i = 0; i + 2 < count; i += 3) {
         const triangle = indices
           ? [points[indices.getX(i)], points[indices.getX(i + 1)], points[indices.getX(i + 2)]]
           : [points[i], points[i + 1], points[i + 2]];
+        const clipped = [];
+        const cut = [];
         let a = triangle[2];
         for (const b of triangle) {
-          if ((a.y <= limit) !== (b.y <= limit)) contacts.push(a.clone().lerp(b, (limit - a.y) / (b.y - a.y)));
-          if (b.y <= limit) contacts.push(b);
+          if ((a.y <= limit) !== (b.y <= limit)) {
+            const point = a.clone().lerp(b, (limit - a.y) / (b.y - a.y));
+            cut.push(point);
+            clipped.push(point);
+          }
+          if (b.y <= limit) clipped.push(b);
           a = b;
         }
+        if (cut.length === 2) segments.push(cut);
+        if (useFallback) contacts.push(...clipped);
+        const area = clipped.reduce((sum, point, j) => {
+          const next = clipped[(j + 1) % clipped.length];
+          return sum + point.x * next.z - point.z * next.x;
+        }, 0);
+        if (Math.abs(area) > epsilon) faces.push(clipped);
       }
     }
-    const outline = perimeter(contacts);
-    if (outline.length < 3) return [];
+    const outlines = closedOutlines(segments);
+    if (!outlines.length && useFallback) {
+      const outline = convexOutline(contacts);
+      if (outline.length >= 3) outlines.push(outline);
+    }
+    return { outlines, faces };
+  }
 
-    const xs = outline.map(point => point.x), zs = outline.map(point => point.z);
-    const x0 = Math.floor(Math.min(...xs) + epsilon), x1 = Math.ceil(Math.max(...xs) - epsilon);
-    const z0 = Math.floor(Math.min(...zs) + epsilon), z1 = Math.ceil(Math.max(...zs) - epsilon);
-    if (x0 < bounds.x0 || x1 > bounds.x1 || z0 < bounds.z0 || z1 > bounds.z1) return [];
-    const edges = outline.map((a, i) => {
-      const b = outline[(i + 1) % outline.length];
-      return { a, b, x: b.z < a.z ? 1 : 0, z: b.x > a.x ? 1 : 0 };
-    });
-    const cells = [];
+  function edgesOf(polygon) {
+    return polygon.map((point, i) => [point, polygon[(i + 1) % polygon.length]]);
+  }
+
+  function crossesCell(a, b, x, z) {
+    let near = 0, far = 1;
+    for (const [start, end, lower] of [[a.x, b.x, x], [a.z, b.z, z]]) {
+      const lo = lower + epsilon, hi = lower + 1 - epsilon;
+      const delta = end - start;
+      if (Math.abs(delta) <= epsilon) {
+        if (start <= lo || start >= hi) return false;
+        continue;
+      }
+      const t0 = (lo - start) / delta, t1 = (hi - start) / delta;
+      near = Math.max(near, Math.min(t0, t1));
+      far = Math.min(far, Math.max(t0, t1));
+      if (near >= far) return false;
+    }
+    return true;
+  }
+
+  function addCells(polygons, bounds, cells) {
+    if (!polygons.length) return;
+    let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+    for (const polygon of polygons) {
+      for (const { x, z } of polygon) {
+        minX = Math.min(minX, x);
+        minZ = Math.min(minZ, z);
+        maxX = Math.max(maxX, x);
+        maxZ = Math.max(maxZ, z);
+      }
+    }
+    const x0 = Math.floor(minX + epsilon), x1 = Math.ceil(maxX - epsilon);
+    const z0 = Math.floor(minZ + epsilon), z1 = Math.ceil(maxZ - epsilon);
+    if (x0 < bounds.x0 || x1 > bounds.x1 || z0 < bounds.z0 || z1 > bounds.z1) return;
+    const edges = polygons.flatMap(edgesOf);
     for (let z = z0; z < z1; z++) {
       for (let x = x0; x < x1; x++) {
-        // A cell intersects the base if none of its edges or the base's
-        // edges separate them. Contact on a grid line alone stays outside.
-        if (edges.every(edge => turn(edge.a, edge.b, x + edge.x, z + edge.z) > epsilon)) cells.push({ x, z });
+        let inside = false;
+        const midZ = z + .5;
+        for (const [a, b] of edges) {
+          if (crossesCell(a, b, x, z)) {
+            inside = true;
+            break;
+          }
+          if ((a.z > midZ) !== (b.z > midZ)
+              && a.x + (midZ - a.z) * (b.x - a.x) / (b.z - a.z) > x + .5) inside = !inside;
+        }
+        if (inside) cells.set(key(x, z), { x, z });
       }
     }
-    return cells;
+  }
+
+  function baseCells(prop, bounds) {
+    const cells = new Map();
+    for (const part of prop.root.children) {
+      const { outlines, faces } = sampleBase(part, prop.y, part === prop.modelPart);
+      addCells(outlines, bounds, cells);
+      for (const face of faces) addCells([face], bounds, cells);
+    }
+    return [...cells.values()];
   }
 
   function link(props, chunks, size) {
