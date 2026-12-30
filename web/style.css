@@ -127,7 +127,7 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 }
 .map-panel { align-self: start; }
 .map-header, .map-footer { display: flex; justify-content: space-between; align-items: end; gap: 10px; padding: 12px; }
-.map-footer { align-items: center; font-size: .75rem; min-height: 44px; color: var(--muted); }
+.map-footer { align-items: center; flex-wrap: wrap; font-size: .75rem; min-height: 44px; color: var(--muted); }
 .zone-picker { min-width: 0; flex: 1; }
 label { display: block; color: var(--muted); font-weight: 600; font-size: .8rem; margin-bottom: 5px; }
 select, input[type="text"] {
@@ -250,3 +250,5 @@ h2 { margin: 0; font-size: 1.04rem; letter-spacing: -.015em; }
 .swatch.ambiguous { background: #fb8883; }
 
 .swatch.origin { border: 1px dashed #fff6db; background: transparent; }
+
+.swatch.rom-block { background: #ef7770; }

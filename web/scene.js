@@ -73,12 +73,32 @@ const MapScene = (() => {
     return entries;
   }
 
-  function addGrid(material) {
+  function collisionTexture(tiles) {
+    const size = Rom.chunkSize;
+    const pixels = new Uint8Array(size * size * 4);
+    for (let i = 0; i < size * size; i++) {
+      if (tiles?.[i] === 2) pixels[i * 4] = 255;
+      pixels[i * 4 + 3] = 255;
+    }
+    const texture = new THREE.DataTexture(pixels, size, size);
+    texture.needsUpdate = true;
+    return texture;
+  }
+
+  function addGrid(material, mask, chunk, shown) {
     material.onBeforeCompile = shader => {
+      shader.uniforms.romCollisionMask = { value: mask };
+      shader.uniforms.romCollisionOrigin = { value: new THREE.Vector2(chunk.x, chunk.z) };
+      shader.uniforms.romCollisionsShown = shown;
       shader.vertexShader = "varying vec3 worldTile;\n" + shader.vertexShader;
       shader.vertexShader = shader.vertexShader.replace("#include <project_vertex>",
         "worldTile = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#include <project_vertex>");
-      shader.fragmentShader = "varying vec3 worldTile;\n" + shader.fragmentShader;
+      shader.fragmentShader = `
+        varying vec3 worldTile;
+        uniform sampler2D romCollisionMask;
+        uniform vec2 romCollisionOrigin;
+        uniform float romCollisionsShown;
+      ` + shader.fragmentShader;
       shader.fragmentShader = shader.fragmentShader.replace("#include <color_fragment>", `
         #include <color_fragment>
         vec2 shift = abs(fract(worldTile.xz - 0.5) - 0.5);
@@ -86,6 +106,15 @@ const MapScene = (() => {
         vec2 lines = vec2(1.0) - smoothstep(span * 0.6, span * 1.2 + 0.0001, shift);
         float mask = 1.0 - smoothstep(0.13, 0.23, max(span.x, span.y));
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.15, 0.23, 0.16), max(lines.x, lines.y) * mask * 0.25);
+        if (romCollisionsShown > 0.5) {
+          vec2 uv = (worldTile.xz - romCollisionOrigin) / ${Rom.chunkSize}.0;
+          vec3 surface = cross(dFdx(worldTile), dFdy(worldTile));
+          bool inside = all(greaterThanEqual(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)));
+          bool groundFace = abs(surface.y) > 0.2 * length(surface);
+          if (inside && groundFace && texture2D(romCollisionMask, uv).r > 0.5) {
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.085, 0.065), 0.64 - 0.13 * max(lines.x, lines.y));
+          }
+        }
       `);
     };
     material.needsUpdate = true;
@@ -128,6 +157,8 @@ const MapScene = (() => {
     const propTex = decodeTextures(source.propTextures, "texture degli edifici");
     const propDefinitions = bundle(source.props);
     const map = new THREE.Group();
+    const collisionTextures = [];
+    const collisionsShown = { value: 0 };
     const objects = new THREE.Group();
     const propsInScene = [];
     const models = new Map();
@@ -176,7 +207,11 @@ const MapScene = (() => {
         if (ground.userData.unboundTextures) issues.add("alcune texture del terreno");
         ground.position.set(chunk.x + 16, 0, chunk.z + 16);
         ground.scale.setScalar(1 / tile);
-        for (const mesh of ground.children) if (!mesh.userData.groundShadow) addGrid(mesh.material);
+        const mask = collisionTexture(chunk.tiles);
+        collisionTextures.push(mask);
+        for (const mesh of ground.children) {
+          if (!mesh.userData.groundShadow) addGrid(mesh.material, mask, chunk, collisionsShown);
+        }
         map.add(ground);
         for (const prop of props) {
           const object = propModel(prop.id);
@@ -423,7 +458,8 @@ const MapScene = (() => {
         for (const [actor, art] of actors) if (art === hit.object) return actor;
         return null;
       },
-      draw(position, selected, ghost, blocked, propTiles, origin) {
+      draw(position, selected, ghost, blocked, propTiles, origin, showCollisions) {
+        collisionsShown.value = showCollisions ? 1 : 0;
         for (const [actor, art] of actors) {
           const pos = position(actor);
           const x = pos.x + .5, z = pos.z + .5;
@@ -442,7 +478,7 @@ const MapScene = (() => {
         webgl.render(scene, camera);
       },
       dispose() {
-        const geometries = new Set(), materials = new Set(), textures = new Set();
+        const geometries = new Set(), materials = new Set(), textures = new Set(collisionTextures);
         scene.traverse(object => {
           if (object.geometry) geometries.add(object.geometry);
           if (object.material) materials.add(object.material);

@@ -261,7 +261,7 @@ const Rom = (() => {
           optional("a/0/4/7", 0, 256 * 1024)
         ]);
         const chunks = zone.chunks.filter(chunk => chunk.sceneBytes)
-          .map(chunk => ({ x: chunk.x, z: chunk.z, data: chunk.sceneBytes }));
+          .map(chunk => ({ x: chunk.x, z: chunk.z, data: chunk.sceneBytes, tiles: chunk.tiles }));
         const byModel = new Map();
         async function character(actor) {
           if (!config) return null;

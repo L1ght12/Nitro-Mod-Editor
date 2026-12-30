@@ -6,7 +6,8 @@ const ui = Object.fromEntries([
   "selection", "actor-title", "actor-position", "move-controls", "revert", "mod-name",
   "change-count", "export", "feedback", "scene", "view-mode", "controls-hint", "grid-legend",
   "object-mode", "actor-panel", "export-panel", "object-panel", "object-list", "object-reset",
-  "object-details", "object-footprint", "object-position", "object-collision", "object-move"
+  "object-details", "object-footprint", "object-position", "object-collision", "object-move",
+  "collision-mode", "collision-legend"
 ].map(id => [id, document.getElementById(id)]));
 
 const ctx = ui.map.getContext("2d");
@@ -30,6 +31,7 @@ let flatNotice = "";
 const contacts = new Map();
 let pinching = false;
 let objectMode = false;
+let showRomCollisions = false;
 let objectState = null;
 let objectGhost = null;
 
@@ -70,13 +72,29 @@ const cellKey = ({ x, z }) => `${x}:${z}`;
 const coordinate = new Intl.NumberFormat("it-IT", { maximumFractionDigits: 2 });
 const describePosition = (x, z) => `X ${coordinate.format(x)} · Z ${coordinate.format(z)}`;
 
+function updateMapPanels() {
+  ui["object-mode"].setAttribute("aria-pressed", String(objectMode));
+  ui["collision-mode"].setAttribute("aria-pressed", String(showRomCollisions));
+  ui["grid-legend"].hidden = use3D || showRomCollisions;
+  ui["collision-legend"].hidden = !showRomCollisions;
+  ui["actor-panel"].hidden = objectMode || showRomCollisions;
+  ui["export-panel"].hidden = objectMode || showRomCollisions;
+  ui["object-panel"].hidden = !objectMode;
+}
+
 function setObjectMode(active) {
   objectMode = active;
-  if (!active) selectObject(null);
-  ui["object-mode"].setAttribute("aria-pressed", String(active));
-  ui["actor-panel"].hidden = active;
-  ui["export-panel"].hidden = active;
-  ui["object-panel"].hidden = !active;
+  if (active) showRomCollisions = false;
+  else selectObject(null);
+  updateMapPanels();
+  redraw();
+}
+
+function setCollisionMode(active) {
+  showRomCollisions = active;
+  if (active && objectMode) setObjectMode(false);
+  pointer = ghost = objectGhost = null;
+  updateMapPanels();
   redraw();
 }
 
@@ -303,14 +321,14 @@ function resize() {
   redraw();
 }
 
-function terrainCanvas(tiles) {
+function terrainCanvas(tiles, showBlocks = false) {
   const size = Rom.chunkSize;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
   const paint = canvas.getContext("2d");
   if (tiles) {
     for (const [i, tile] of tiles.entries()) {
-      paint.fillStyle = tileColors[tile];
+      paint.fillStyle = showBlocks && tile === 2 ? "#ef7770" : tileColors[tile];
       paint.fillRect(i % size, Math.floor(i / size), 1, 1);
     }
   } else {
@@ -334,7 +352,8 @@ function paint() {
   if (!zone) return;
   if (use3D) {
     const blocked = ghost && selected && placementError(selected, ghost.x, ghost.z);
-    scene3D.draw(position, objectMode ? null : selected, ghost, blocked, objectTiles(), originalFootprint());
+    scene3D.draw(position, objectMode || showRomCollisions ? null : selected,
+      ghost, blocked, objectTiles(), originalFootprint(), showRomCollisions);
     return;
   }
   const scale = camera.scale;
@@ -343,8 +362,9 @@ function paint() {
   const right = cell(width, height);
   for (const chunk of zone.chunks) {
     if (chunk.x + size < left.x || chunk.x > right.x || chunk.z + size < left.z || chunk.z > right.z) continue;
-    if (!chunk.image) chunk.image = terrainCanvas(chunk.tiles);
-    ctx.drawImage(chunk.image, px(chunk.x), py(chunk.z), size * scale, size * scale);
+    const cache = showRomCollisions ? "collisionImage" : "image";
+    chunk[cache] ??= terrainCanvas(chunk.tiles, showRomCollisions);
+    ctx.drawImage(chunk[cache], px(chunk.x), py(chunk.z), size * scale, size * scale);
   }
   if (scale >= 7) {
     ctx.strokeStyle = "#90b09920";
@@ -360,6 +380,7 @@ function paint() {
     }
     ctx.stroke();
   }
+  if (showRomCollisions) return;
   for (const warp of zone.warps) {
     const x = px(warp.x + .5), y = py(warp.z + .5);
     const r = Math.max(3, scale * .24);
@@ -410,7 +431,7 @@ function viewMode(active) {
   use3D = active;
   ui["object-mode"].hidden = !active || !scene3D.props.length;
   ui.scene.hidden = !active;
-  ui["grid-legend"].hidden = active;
+  updateMapPanels();
   ui["view-mode"].textContent = active ? "Vista griglia" : "Vista 3D";
   ui["controls-hint"].textContent = active
     ? "Trascina lo sfondo per esplorare. Trascina un NPC o usa le frecce per spostarlo."
@@ -426,6 +447,8 @@ function viewMode(active) {
 async function changeZone(zoneId) {
   const version = ++request;
   if (objectMode) setObjectMode(false);
+  showRomCollisions = false;
+  ui["collision-mode"].hidden = true;
   if (scene3D) scene3D.dispose();
   scene3D = null;
   flatNotice = "";
@@ -446,6 +469,7 @@ async function changeZone(zoneId) {
     const next = await rom.loadZone(rom.zones.find(entry => entry.id === zoneId));
     if (version !== request) return;
     zone = next;
+    ui["collision-mode"].hidden = !zone.chunks.some(chunk => chunk.tiles);
     chunks = new Map(zone.chunks.map(chunk => [`${chunk.x}:${chunk.z}`, chunk]));
     const notes = [];
     if (!zone.chunks.length) notes.push("Griglia del terreno indisponibile per questa zona.");
@@ -566,7 +590,7 @@ ui.map.addEventListener("pointerdown", event => {
     return;
   }
   const prop = objectMode ? scene3D.object(start.x, start.y) : null;
-  const actor = objectMode ? null : hitActor(start.x, start.y);
+  const actor = objectMode || showRomCollisions ? null : hitActor(start.x, start.y);
   if (prop) selectObject(prop);
   pointer = { id: event.pointerId, start, actor, prop, x: camera.x, z: camera.z, moved: false,
     dx: objectState?.dx, dz: objectState?.dz, anchor: use3D ? scene3D.anchor(start.x, start.y) : null };
@@ -626,7 +650,8 @@ function release(event, canceled) {
     if (!contacts.size) ui.map.classList.remove("is-moving");
     return;
   }
-  if (!canceled && ((pointer.actor && pointer.moved) || (!use3D && !pointer.actor && !pointer.moved))) {
+  if (!canceled && !showRomCollisions
+      && ((pointer.actor && pointer.moved) || (!use3D && !pointer.actor && !pointer.moved))) {
     const { x, y } = pointerPosition(event);
     const drop = tileAtScreen(x, y);
     if (drop) move(selected, drop.x, drop.z);
@@ -701,6 +726,7 @@ ui.revert.addEventListener("click", () => {
   if (selected) move(selected, selected.x, selected.z);
 });
 ui["object-mode"].addEventListener("click", () => setObjectMode(!objectMode));
+ui["collision-mode"].addEventListener("click", () => setCollisionMode(!showRomCollisions));
 ui["object-list"].addEventListener("change", () => {
   const index = ui["object-list"].value;
   selectObject(index === "" ? null : scene3D.props[Number(index)], true);
