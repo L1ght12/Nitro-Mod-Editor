@@ -284,15 +284,41 @@ const Nitro3D = (() => {
 
   const shadowName = /(?:^|[_\-.])(?:shadow|kage)(?:$|[_\-.0-9])/i;
 
-  function isDarkFootprint(geometry, material) {
-    // Older props can carry a plain black, horizontal shadow mesh. Keep
-    // walls, textured materials and elevated surfaces out of this heuristic.
-    if (material.texture) return false;
+  const darkTextures = new WeakMap();
+
+  function isShadowColor(r, g, b) {
+    return Math.max(r, g, b) <= .32 && (r * .2126 + g * .7152 + b * .0722) <= .14;
+  }
+
+  function isDarkShadowTexture(texture, opacity) {
+    if (!texture) return false;
+    let coverage = darkTextures.get(texture);
+    if (!coverage) {
+      const pixels = texture.image.data;
+      let visible = 0, dark = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i + 3] < 16) continue;
+        visible++;
+        if (isShadowColor(pixels[i] / 255, pixels[i + 1] / 255, pixels[i + 2] / 255)) dark++;
+      }
+      coverage = { dark: visible > 0 && dark / visible >= .95, holes: visible < pixels.length / 4 * .94 };
+      darkTextures.set(texture, coverage);
+    }
+    return coverage.dark && (coverage.holes || opacity < 1);
+  }
+
+  function isDarkFootprint(geometry, source, material) {
+    // A shadow under a prop is a low, horizontal decal. Small vegetation
+    // shadows may be tinted or use a cutout texture.
     geometry.computeBoundingBox();
     const { min, max } = geometry.boundingBox;
-    if (Math.abs(min.y) > 1 || max.y - min.y > .05 || max.x - min.x < 8 || max.z - min.z < 8) return false;
+    if (Math.abs(min.y) > 2 || max.y - min.y > .15 || max.x - min.x < 2 || max.z - min.z < 2) return false;
+    if (source.texture) return isDarkShadowTexture(material.map, material.opacity);
     const colors = geometry.getAttribute("color").array;
-    return colors.every(channel => channel <= .08);
+    for (let i = 0; i < colors.length; i += 3) {
+      if (!isShadowColor(colors[i], colors[i + 1], colors[i + 2])) return false;
+    }
+    return true;
   }
 
   function softenShadow(material) {
@@ -362,10 +388,11 @@ const Nitro3D = (() => {
           const length = m.getUint32(shape + 12, LE);
           const geometry = displayList(viewOf(m, start, length), stack || active, scale / fixed, mat, states);
           if (!geometry) continue;
+          const ordinary = rendered[material];
           const groundShadow = mat.shadowMode || shadowName.test(mat.name)
-            || shadowName.test(mat.texture || "") || (prop && isDarkFootprint(geometry, mat));
-          if (groundShadow && !shadows.has(material)) shadows.set(material, softenShadow(rendered[material]));
-          const mesh = new THREE.Mesh(geometry, groundShadow ? shadows.get(material) : rendered[material]);
+            || shadowName.test(mat.texture || "") || (prop && isDarkFootprint(geometry, mat, ordinary));
+          if (groundShadow && !shadows.has(material)) shadows.set(material, softenShadow(ordinary));
+          const mesh = new THREE.Mesh(geometry, groundShadow ? shadows.get(material) : ordinary);
           if (groundShadow) {
             mesh.userData.groundShadow = true;
             mesh.renderOrder = -1;
