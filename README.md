@@ -46,3 +46,11 @@ Il pulsante **Blocchi ROM** mostra le caselle bloccate del terreno nella
 vista 3D e nella griglia. Il formato della mappa registra le posizioni dei
 modelli e i blocchi del terreno, senza un collegamento tra una casella e
 il singolo modello.
+
+In **Oggetti**, le caselle rosse sono i blocchi fissi della mappa e quelle
+arancioni sono i blocchi collegati al modello selezionato. L'editor ricava
+il contorno dalla base del modello e cerca le caselle bloccate della ROM
+entro quel contorno. Le caselle rivendicate da più modelli restano rosse.
+Puoi trascinare il modello o usare le frecce e passare a **Vista griglia**
+per controllare le caselle liberate e quelle spostate, anche sotto gli
+edifici. Questa modalità è un'anteprima.

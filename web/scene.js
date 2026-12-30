@@ -158,8 +158,10 @@ const MapScene = (() => {
     const propDefinitions = bundle(source.props);
     const map = new THREE.Group();
     const collisionTextures = [];
+    const masksByChunk = new Map();
     const collisionsShown = { value: 0 };
     const objects = new THREE.Group();
+    const props = [];
     const models = new Map();
     const propModel = id => {
       if (!models.has(id)) {
@@ -172,17 +174,17 @@ const MapScene = (() => {
       }
       return models.get(id);
     };
-    function place(object, x, y, z, rotation) {
+    function modelPart(object, x, y, z, rotation) {
       const prop = object.clone(true);
       prop.position.set(x, y, z);
       prop.rotation.y = rotation;
       prop.scale.setScalar(1 / tile);
-      objects.add(prop);
+      return prop;
     }
     let firstChunkError;
     for (const chunk of source.chunks) {
       try {
-        const { data, props } = unpackChunk(chunk.data);
+        const { data, props: placements } = unpackChunk(chunk.data);
         const ground = Nitro3D.model(data, tex);
         if (!ground.children.length) throw new Error("Blocco senza geometrie.");
         if (ground.userData.unboundTextures) issues.add("alcune texture del terreno");
@@ -190,21 +192,28 @@ const MapScene = (() => {
         ground.scale.setScalar(1 / tile);
         const mask = collisionTexture(chunk.tiles);
         collisionTextures.push(mask);
+        masksByChunk.set(PropCollisions.key(chunk.x, chunk.z), mask);
         for (const mesh of ground.children) {
           if (!mesh.userData.groundShadow) addGrid(mesh.material, mask, chunk, collisionsShown);
         }
         map.add(ground);
-        for (const prop of props) {
+        for (const prop of placements) {
           const object = propModel(prop.id);
           if (!object?.children.length) { issues.add("alcuni edifici e oggetti"); continue; }
           if (object.userData.unboundTextures) issues.add("alcune texture degli edifici");
           const x = chunk.x + 16 + prop.x, z = chunk.z + 16 + prop.z;
-          place(object, x, prop.y, z, prop.rotation);
+          const root = new THREE.Group();
+          root.position.set(x, prop.y, z);
+          const part = modelPart(object, 0, 0, 0, prop.rotation);
+          root.add(part);
           const definition = propDefinitions.get(prop.id);
           if (definition && definition.doorId !== 0xffff) {
             const door = propModel(definition.doorId);
-            if (door) place(door, x + definition.doorX, prop.y + definition.doorY, z + definition.doorZ, prop.rotation);
+            if (door) root.add(modelPart(door, definition.doorX, definition.doorY, definition.doorZ, prop.rotation));
           }
+          root.userData.propIndex = props.length;
+          objects.add(root);
+          props.push({ root, modelPart: part, model: prop.id, x, y: prop.y, z });
         }
       } catch (error) {
         firstChunkError ??= `Blocco X ${chunk.x}, Z ${chunk.z}. ${error.message}`;
@@ -259,6 +268,9 @@ const MapScene = (() => {
       ]), new THREE.LineBasicMaterial({ color: "#ecffc6" })
     );
     scene.add(selection);
+    let activeProp = null;
+    let objectTiles = null;
+    const tileTransform = new THREE.Matrix4();
     const bounds = {
       x0: Math.min(...zone.chunks.map(chunk => chunk.x)), x1: Math.max(...zone.chunks.map(chunk => chunk.x)) + 32,
       z0: Math.min(...zone.chunks.map(chunk => chunk.z)), z1: Math.max(...zone.chunks.map(chunk => chunk.z)) + 32
@@ -294,9 +306,46 @@ const MapScene = (() => {
       ray.setFromCamera(ndc, camera);
     }
 
-    function anchor(x, y) {
+    function setOriginalBlocks(prop, visible) {
+      const size = Rom.chunkSize;
+      for (const { x, z } of prop.blocks) {
+        const chunkX = Math.floor(x / size) * size, chunkZ = Math.floor(z / size) * size;
+        const mask = masksByChunk.get(PropCollisions.key(chunkX, chunkZ));
+        if (!mask) continue;
+        mask.image.data[((z - chunkZ) * size + x - chunkX) * 4] = visible ? 255 : 0;
+        mask.needsUpdate = true;
+      }
+    }
+
+    function drawProp(preview) {
+      if (!objectTiles) return;
+      const prop = preview?.prop ?? null;
+      if (activeProp !== prop) {
+        if (activeProp) {
+          setOriginalBlocks(activeProp, true);
+          activeProp.root.position.set(activeProp.x, activeProp.y, activeProp.z);
+        }
+        activeProp = prop;
+        if (prop) setOriginalBlocks(prop, false);
+      }
+      objectTiles.count = 0;
+      if (!prop) return;
+      const { dx, dz } = preview;
+      const originY = groundHeight(prop.x, prop.z, prop.y);
+      const x = prop.x + dx, z = prop.z + dz;
+      const y = prop.y + groundHeight(x, z, originY) - originY;
+      prop.root.position.set(x, y, z);
+      for (const [i, cell] of prop.blocks.entries()) {
+        tileTransform.makeTranslation(cell.x + dx + .5, y + .04, cell.z + dz + .5);
+        objectTiles.setMatrixAt(i, tileTransform);
+      }
+      objectTiles.count = prop.blocks.length;
+      objectTiles.instanceMatrix.needsUpdate = true;
+    }
+
+    function anchor(x, y, height = target.y) {
       spatialRay(x, y);
-      plane.constant = -target.y;
+      plane.constant = -height;
       return ray.ray.intersectPlane(plane, groundPoint)?.clone() || null;
     }
 
@@ -308,6 +357,28 @@ const MapScene = (() => {
 
     const controller = {
       issues: [...issues],
+      props,
+      prepareProps() {
+        if (objectTiles) return;
+        PropCollisions.link(props, zone.chunks, Rom.chunkSize);
+        const count = props.reduce((max, prop) => Math.max(max, prop.blocks.length), 1);
+        const geometry = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+        const material = new THREE.MeshBasicMaterial({
+          color: "#ffc370", transparent: true, opacity: .58, depthTest: false, depthWrite: false
+        });
+        objectTiles = new THREE.InstancedMesh(geometry, material, count);
+        objectTiles.count = 0;
+        objectTiles.frustumCulled = false;
+        objectTiles.renderOrder = 10;
+        scene.add(objectTiles);
+      },
+      propAt(x, y) {
+        spatialRay(x, y);
+        const hit = ray.intersectObjects([map, objects], true).find(entry => !entry.object.userData.groundShadow);
+        let root = hit?.object;
+        while (root && root.userData.propIndex === undefined) root = root.parent;
+        return props[root?.userData.propIndex] ?? null;
+      },
       reset() {
         target.set(startingActor?.x + .5 || (bounds.x0 + bounds.x1) / 2, startingActor?.y || 0,
           startingActor?.z + .5 || (bounds.z0 + bounds.z1) / 2);
@@ -362,8 +433,9 @@ const MapScene = (() => {
         for (const [actor, art] of actors) if (art === hit.object) return actor;
         return null;
       },
-      draw(position, selected, ghost, blocked, showCollisions) {
+      draw(position, selected, ghost, blocked, showCollisions, propPreview) {
         collisionsShown.value = showCollisions ? 1 : 0;
+        drawProp(propPreview);
         for (const [actor, art] of actors) {
           const pos = position(actor);
           const x = pos.x + .5, z = pos.z + .5;
@@ -391,6 +463,7 @@ const MapScene = (() => {
         }
         for (const texture of textures) texture.dispose();
         for (const geometry of geometries) geometry.dispose();
+        objectTiles?.dispose();
         webgl.dispose();
       }
     };

@@ -244,3 +244,4 @@ h2 { margin: 0; font-size: 1.04rem; letter-spacing: -.015em; }
 .view-actions { display: flex; align-items: center; gap: 12px; }
 .view-actions [aria-pressed="true"] { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
 .swatch.rom-block { background: #ef7770; }
+.swatch.object-block { background: #ffc370; }

@@ -5,7 +5,9 @@ const ui = Object.fromEntries([
   "map-fit", "zoom-in", "zoom-out", "map-message", "hover-coordinates", "actors", "actor-count",
   "selection", "actor-title", "actor-position", "move-controls", "revert", "mod-name",
   "change-count", "export", "feedback", "scene", "view-mode", "controls-hint", "grid-legend",
-  "actor-panel", "export-panel", "collision-mode", "collision-legend"
+  "actor-panel", "export-panel", "collision-mode", "collision-legend",
+  "object-mode", "object-legend", "object-panel", "object-list", "object-details",
+  "object-collision", "object-position", "object-reset", "object-move"
 ].map(id => [id, document.getElementById(id)]));
 
 const ctx = ui.map.getContext("2d");
@@ -29,6 +31,11 @@ let flatNotice = "";
 const contacts = new Map();
 let pinching = false;
 let showRomCollisions = false;
+let objectMode = false;
+let objectState = null;
+let objectDrag = null;
+const coordinate = new Intl.NumberFormat("it-IT", { maximumFractionDigits: 2 });
+const describePosition = (x, z) => `X ${coordinate.format(x)} · Z ${coordinate.format(z)}`;
 
 function feedback(message, error = false) {
   clearTimeout(feedbackTimer);
@@ -64,17 +71,95 @@ function terrainAt(x, z) {
 }
 
 function updateMapPanels() {
+  const collisions = showRomCollisions || objectMode;
   ui["collision-mode"].setAttribute("aria-pressed", String(showRomCollisions));
-  ui["grid-legend"].hidden = use3D || showRomCollisions;
-  ui["collision-legend"].hidden = !showRomCollisions;
-  ui["actor-panel"].hidden = showRomCollisions;
-  ui["export-panel"].hidden = showRomCollisions;
+  ui["object-mode"].setAttribute("aria-pressed", String(objectMode));
+  ui["grid-legend"].hidden = use3D || collisions;
+  ui["collision-legend"].hidden = !collisions;
+  ui["object-legend"].hidden = !objectMode;
+  ui["actor-panel"].hidden = collisions;
+  ui["export-panel"].hidden = collisions;
+  ui["object-panel"].hidden = !objectMode;
 }
 
 function setCollisionMode(active) {
+  if (active && objectMode) setObjectMode(false);
   showRomCollisions = active;
   pointer = ghost = null;
   updateMapPanels();
+  redraw();
+}
+
+function setObjectMode(active) {
+  objectMode = active;
+  pointer = ghost = objectDrag = null;
+  if (active) {
+    showRomCollisions = false;
+    scene3D.prepareProps();
+  } else {
+    selectObject(null);
+  }
+  updateMapPanels();
+  redraw();
+}
+
+function focusObject() {
+  const { prop, dx, dz } = objectState;
+  const x = prop.x + dx, z = prop.z + dz;
+  if (use3D) scene3D.focus({ x: x - .5, z: z - .5, y: prop.y });
+  else {
+    camera.x = x;
+    camera.z = z;
+    camera.scale = Math.max(20, camera.scale);
+  }
+}
+
+function selectObject(prop, focus = false) {
+  if (prop !== objectState?.prop) {
+    objectState = prop ? { prop, dx: 0, dz: 0 } : null;
+    objectDrag = null;
+  }
+  ui["object-list"].value = prop ? String(scene3D.props.indexOf(prop)) : "";
+  if (prop && focus) focusObject();
+  refreshObject();
+  redraw();
+}
+
+function refreshObject() {
+  ui["object-details"].hidden = !objectState;
+  ui["object-reset"].disabled = !objectState || (!objectState.dx && !objectState.dz);
+  if (!objectState) return;
+  const { prop, dx, dz } = objectState;
+  const count = prop.blocks.length;
+  ui["object-collision"].textContent = count === 1 ? "1 casella collegata"
+    : count ? `${count} caselle collegate` : "Nessuna casella collegata";
+  ui["object-position"].textContent = describePosition(prop.x + dx, prop.z + dz);
+  for (const button of ui["object-move"].querySelectorAll("button")) button.disabled = !count;
+}
+
+function objectPlacementError(dx, dz) {
+  const { prop } = objectState;
+  if (!dx && !dz) return "";
+  if (!prop.blocks.length) return "L’oggetto non ha caselle di collisione collegate.";
+  for (const cell of prop.baseCells) {
+    const x = cell.x + dx, z = cell.z + dz;
+    const tile = terrainAt(x, z);
+    if (tile < 1 || tile === 3) return "Scegli una posizione sul terreno dell’area.";
+    if (tile === 2 && !prop.blockKeys.has(PropCollisions.key(x, z))) {
+      return "La destinazione incontra un blocco della mappa.";
+    }
+  }
+  return "";
+}
+
+function moveObject(dx, dz) {
+  const error = objectPlacementError(dx, dz);
+  if (error) {
+    feedback(error, true);
+    return;
+  }
+  Object.assign(objectState, { dx, dz });
+  refreshObject();
   redraw();
 }
 
@@ -229,9 +314,11 @@ function redraw() {
 function paint() {
   ctx.clearRect(0, 0, width, height);
   if (!zone) return;
+  const collisions = showRomCollisions || objectMode;
+  const preview = objectDrag || objectState;
   if (use3D) {
     const blocked = ghost && selected && placementError(selected, ghost.x, ghost.z);
-    scene3D.draw(position, showRomCollisions ? null : selected, ghost, blocked, showRomCollisions);
+    scene3D.draw(position, collisions ? null : selected, ghost, blocked, collisions, preview);
     return;
   }
   const scale = camera.scale;
@@ -240,11 +327,18 @@ function paint() {
   const right = cell(width, height);
   for (const chunk of zone.chunks) {
     if (chunk.x + size < left.x || chunk.x > right.x || chunk.z + size < left.z || chunk.z > right.z) continue;
-    const cache = showRomCollisions ? "collisionImage" : "image";
-    chunk[cache] ??= terrainCanvas(chunk.tiles, showRomCollisions);
+    const cache = collisions ? "collisionImage" : "image";
+    chunk[cache] ??= terrainCanvas(chunk.tiles, collisions);
     ctx.drawImage(chunk[cache], px(chunk.x), py(chunk.z), size * scale, size * scale);
   }
-  if (scale >= 7) {
+  if (preview) {
+    const { prop, dx, dz } = preview;
+    ctx.fillStyle = tileColors[1];
+    for (const { x, z } of prop.blocks) ctx.fillRect(px(x), py(z), scale, scale);
+    ctx.fillStyle = "#ffc370";
+    for (const { x, z } of prop.blocks) ctx.fillRect(px(x + dx), py(z + dz), scale, scale);
+  }
+  if (scale >= 7 || objectMode) {
     ctx.strokeStyle = "#90b09920";
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -258,7 +352,7 @@ function paint() {
     }
     ctx.stroke();
   }
-  if (showRomCollisions) return;
+  if (collisions) return;
   for (const warp of zone.warps) {
     const x = px(warp.x + .5), y = py(warp.z + .5);
     const r = Math.max(3, scale * .24);
@@ -306,7 +400,9 @@ function mapNotice(message) {
 
 function viewMode(active) {
   use3D = active;
+  pointer = ghost = objectDrag = null;
   ui.scene.hidden = !active;
+  if (objectState) focusObject();
   updateMapPanels();
   ui["view-mode"].textContent = active ? "Vista griglia" : "Vista 3D";
   ui["controls-hint"].textContent = active
@@ -322,8 +418,10 @@ function viewMode(active) {
 
 async function changeZone(zoneId) {
   const version = ++request;
+  if (objectMode) setObjectMode(false);
   showRomCollisions = false;
   ui["collision-mode"].hidden = true;
+  ui["object-mode"].hidden = true;
   if (scene3D) scene3D.dispose();
   scene3D = null;
   flatNotice = "";
@@ -370,6 +468,9 @@ async function prepareScene(version, currentRom, currentZone) {
     const next = await MapScene.load(ui.scene, currentRom, currentZone);
     if (version !== request) { next.dispose(); return; }
     scene3D = next;
+    ui["object-list"].replaceChildren(new Option("Scegli un oggetto", ""),
+      ...next.props.map((prop, i) => new Option(`Modello ${prop.model} · ${describePosition(prop.x, prop.z)}`, i)));
+    ui["object-mode"].hidden = !next.props.length || !currentZone.chunks.some(chunk => chunk.blockers);
     ui["view-mode"].hidden = false;
     viewMode(true);
     if (selected) scene3D.focus(position(selected));
@@ -451,6 +552,14 @@ function pinchGeometry() {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, span: Math.hypot(a.x - b.x, a.y - b.y) };
 }
 
+function objectAtScreen(x, y) {
+  if (use3D) return scene3D.propAt(x, y);
+  if (!objectState) return null;
+  const { prop, dx, dz } = objectState;
+  const hit = cell(x, y);
+  return prop.blockKeys.has(PropCollisions.key(hit.x - dx, hit.z - dz)) ? prop : null;
+}
+
 ui.map.addEventListener("pointerdown", event => {
   if (!zone || event.button !== 0 || contacts.size >= 2) return;
   const start = pointerPosition(event);
@@ -458,13 +567,16 @@ ui.map.addEventListener("pointerdown", event => {
   ui.map.setPointerCapture(event.pointerId);
   if (contacts.size === 2) {
     pinching = true;
-    pointer = ghost = null;
+    pointer = ghost = objectDrag = null;
     redraw();
     return;
   }
-  const actor = showRomCollisions ? null : hitActor(start.x, start.y);
+  const prop = objectMode ? objectAtScreen(start.x, start.y) : null;
+  const actor = showRomCollisions || objectMode ? null : hitActor(start.x, start.y);
+  if (prop) selectObject(prop);
   pointer = { id: event.pointerId, start, actor, x: camera.x, z: camera.z, moved: false,
-    anchor: use3D ? scene3D.anchor(start.x, start.y) : null };
+    prop: prop?.blocks.length ? prop : null, propHeight: prop?.root.position.y,
+    anchor: use3D ? scene3D.anchor(start.x, start.y, prop?.root.position.y) : null };
   if (actor) selectActor(actor);
 });
 
@@ -498,9 +610,23 @@ ui.map.addEventListener("pointermove", event => {
   if (!pointer.moved && Math.hypot(dx, dy) < 6) return;
   pointer.moved = true;
   ui.map.classList.add("is-moving");
-  if (pointer.actor) ghost = tileAtScreen(x, y);
-  else if (use3D) scene3D.pan(pointer.anchor, x, y);
-  else {
+  if (pointer.actor) {
+    ghost = tileAtScreen(x, y);
+  } else if (pointer.prop) {
+    let deltaX = dx / camera.scale, deltaZ = dy / camera.scale;
+    if (use3D) {
+      const end = scene3D.anchor(x, y, pointer.propHeight);
+      if (!pointer.anchor || !end) return;
+      deltaX = end.x - pointer.anchor.x;
+      deltaZ = end.z - pointer.anchor.z;
+    }
+    const moveX = objectState.dx + Math.round(deltaX);
+    const moveZ = objectState.dz + Math.round(deltaZ);
+    pointer.drop = { dx: moveX, dz: moveZ };
+    objectDrag = objectPlacementError(moveX, moveZ) ? null : { prop: pointer.prop, ...pointer.drop };
+  } else if (use3D) {
+    scene3D.pan(pointer.anchor, x, y);
+  } else {
     camera.x = pointer.x - dx / camera.scale;
     camera.z = pointer.z - dy / camera.scale;
   }
@@ -514,13 +640,14 @@ function release(event, canceled) {
     if (!contacts.size) ui.map.classList.remove("is-moving");
     return;
   }
-  if (!canceled && !showRomCollisions
+  if (!canceled && !showRomCollisions && !objectMode
       && ((pointer.actor && pointer.moved) || (!use3D && !pointer.actor && !pointer.moved))) {
     const { x, y } = pointerPosition(event);
     const drop = tileAtScreen(x, y);
     if (drop) move(selected, drop.x, drop.z);
   }
-  pointer = ghost = null;
+  if (!canceled && pointer.drop) moveObject(pointer.drop.dx, pointer.drop.dz);
+  pointer = ghost = objectDrag = null;
   ui.map.classList.remove("is-moving");
   redraw();
 }
@@ -589,4 +716,15 @@ ui.revert.addEventListener("click", () => {
   if (selected) move(selected, selected.x, selected.z);
 });
 ui["collision-mode"].addEventListener("click", () => setCollisionMode(!showRomCollisions));
+ui["object-mode"].addEventListener("click", () => setObjectMode(!objectMode));
+ui["object-list"].addEventListener("change", () => {
+  const value = ui["object-list"].value;
+  selectObject(value === "" ? null : scene3D.props[Number(value)], true);
+});
+ui["object-reset"].addEventListener("click", () => moveObject(0, 0));
+ui["object-move"].addEventListener("click", event => {
+  const button = event.target.closest("button");
+  if (!button || !objectState) return;
+  moveObject(objectState.dx + Number(button.dataset.dx), objectState.dz + Number(button.dataset.dz));
+});
 new ResizeObserver(resize).observe(ui.map);

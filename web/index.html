@@ -9,6 +9,7 @@
   <script defer src="vendor/three.min.js"></script>
   <script defer src="rom.js"></script>
   <script defer src="nitro3d.js"></script>
+  <script defer src="prop-collisions.js"></script>
   <script defer src="scene.js"></script>
   <script defer src="pack.js"></script>
   <script defer src="editor.js"></script>
@@ -60,10 +61,12 @@
             <span><i class="swatch warp"></i>Passaggio</span>
           </div>
           <div class="legend" id="collision-legend" hidden>
-            <span><i class="swatch rom-block"></i>Blocco del terreno nella ROM</span>
+            <span><i class="swatch rom-block"></i>Blocchi della mappa</span>
+            <span id="object-legend" hidden><i class="swatch object-block"></i>Blocchi dell’oggetto</span>
           </div>
           <div class="view-actions">
             <button type="button" class="text-button mode" id="view-mode" hidden>Vista 3D</button>
+            <button type="button" class="text-button mode" id="object-mode" aria-pressed="false" hidden>Oggetti</button>
             <button type="button" class="text-button mode" id="collision-mode" aria-pressed="false" hidden>Blocchi ROM</button>
           </div>
           <span id="hover-coordinates"></span>
@@ -88,6 +91,27 @@
               <button type="button" data-dx="1" data-dz="0" aria-label="Sposta a destra">→</button>
             </div>
           </div>
+        </section>
+
+        <section class="card" id="object-panel" hidden>
+          <div class="section-title">
+            <h2>Oggetti</h2>
+            <button type="button" id="object-reset" class="text-button" disabled>Ripristina</button>
+          </div>
+          <p class="hint">Tocca un modello in 3D o sceglilo dall’elenco. Trascinalo oppure usa le frecce.</p>
+          <label for="object-list">Oggetto</label>
+          <select id="object-list"><option value="">Scegli un oggetto</option></select>
+          <div class="selection" id="object-details" hidden>
+            <strong id="object-collision"></strong>
+            <div class="position" id="object-position"></div>
+            <div id="object-move" class="move-controls" role="group" aria-label="Sposta l’oggetto di una casella">
+              <button type="button" data-dx="-1" data-dz="0" aria-label="Sposta oggetto a sinistra">←</button>
+              <button type="button" data-dx="0" data-dz="-1" aria-label="Sposta oggetto in alto">↑</button>
+              <button type="button" data-dx="0" data-dz="1" aria-label="Sposta oggetto in basso">↓</button>
+              <button type="button" data-dx="1" data-dz="0" aria-label="Sposta oggetto a destra">→</button>
+            </div>
+          </div>
+          <p class="hint">Anteprima di un oggetto alla volta.</p>
         </section>
 
         <section class="card export" id="export-panel">
