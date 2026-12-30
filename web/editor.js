@@ -90,9 +90,10 @@ function selectObject(prop, focus = false) {
       const linked = [], unassigned = [];
       for (const cell of area.cells) {
         if (terrainAt(cell.x, cell.z) !== 2) continue;
-        // A cell only brushed by the projected model is unsafe to release.
-        const confident = cell.coverage >= .5 - 1e-5 && !scene3D.overlapsObject(prop, cell);
-        (confident ? linked : unassigned).push(cell);
+        // The ROM records blocked cells at grid resolution. A model edge
+        // can occupy only part of a cell the game still blocks entirely.
+        const shared = area.anchorOnly || scene3D.overlapsObject(prop, cell);
+        (shared ? unassigned : linked).push(cell);
       }
       objectState = { prop, area, linked, unassigned, linkedKeys: new Set(linked.map(cellKey)), dx: 0, dz: 0 };
     }
