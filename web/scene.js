@@ -103,20 +103,16 @@ const MapScene = (() => {
     material.needsUpdate = true;
   }
 
-  function collisionSurface(chunk, ground, mask) {
-    const size = Rom.chunkSize, stride = size + 1;
-    const heights = new Float32Array(stride * stride).fill(-Infinity);
-    const ab = new THREE.Vector3(), ac = new THREE.Vector3(), normal = new THREE.Vector3();
+  function fallbackGroundLevel(ground) {
+    const areas = new Map();
+    const ab = new THREE.Vector3(), ac = new THREE.Vector3();
     ground?.updateWorldMatrix(true, true);
     ground?.traverse(mesh => {
       const positions = mesh.geometry?.getAttribute("position");
       if (!positions || mesh.userData.groundShadow) return;
       const points = [];
       for (let i = 0; i < positions.count; i++) {
-        const point = new THREE.Vector3().fromBufferAttribute(positions, i).applyMatrix4(mesh.matrixWorld);
-        point.x -= chunk.x;
-        point.z -= chunk.z;
-        points.push(point);
+        points.push(new THREE.Vector3().fromBufferAttribute(positions, i).applyMatrix4(mesh.matrixWorld));
       }
       const indices = mesh.geometry.index;
       const count = indices ? indices.count : positions.count;
@@ -124,32 +120,53 @@ const MapScene = (() => {
         const a = points[indices ? indices.getX(i) : i];
         const b = points[indices ? indices.getX(i + 1) : i + 1];
         const c = points[indices ? indices.getX(i + 2) : i + 2];
-        normal.crossVectors(ab.subVectors(b, a), ac.subVectors(c, a));
-        if (Math.abs(normal.y) <= .2 * normal.length()) continue;
-        const x0 = Math.max(0, Math.ceil(Math.min(a.x, b.x, c.x)));
-        const z0 = Math.max(0, Math.ceil(Math.min(a.z, b.z, c.z)));
-        const x1 = Math.min(size, Math.floor(Math.max(a.x, b.x, c.x)));
-        const z1 = Math.min(size, Math.floor(Math.max(a.z, b.z, c.z)));
-        const det = -normal.y;
-        for (let z = z0; z <= z1; z++) {
-          for (let x = x0; x <= x1; x++) {
-            const u = ((x - a.x) * ac.z - (z - a.z) * ac.x) / det;
-            const v = (ab.x * (z - a.z) - ab.z * (x - a.x)) / det;
-            if (u < -1e-6 || v < -1e-6 || u + v > 1 + 1e-6) continue;
-            const i = z * stride + x;
-            heights[i] = Math.max(heights[i], a.y + u * ab.y + v * ac.y);
-          }
-        }
+        if (Math.max(a.y, b.y, c.y) - Math.min(a.y, b.y, c.y) > 1 / 32) continue;
+        ab.subVectors(b, a);
+        ac.subVectors(c, a);
+        const area = Math.abs(ab.x * ac.z - ab.z * ac.x);
+        const level = Math.round(((a.y + b.y + c.y) / 3) * 32);
+        areas.set(level, (areas.get(level) || 0) + area);
       }
     });
-
-    const measured = heights.filter(Number.isFinite);
-    const fallback = measured.length ? measured.reduce((sum, h) => sum + h, 0) / measured.length : 0;
-    const geometry = new THREE.PlaneGeometry(size, size, size, size).rotateX(-Math.PI / 2);
-    const vertices = geometry.getAttribute("position");
-    for (let i = 0; i < vertices.count; i++) {
-      vertices.setY(i, (Number.isFinite(heights[i]) ? heights[i] : fallback) + .04);
+    let bestArea = 0, level = 0;
+    for (const [candidate, area] of areas) {
+      if (area > bestArea) {
+        bestArea = area;
+        level = candidate / 32;
+      }
     }
+    return level;
+  }
+
+  function collisionSurface(chunk, ground, mask, collisionPlanes) {
+    const size = Rom.chunkSize;
+    const positions = new Float32Array(size * size * 6 * 3);
+    const uv = new Float32Array(size * size * 6 * 2);
+    // Each tile owns its corners so height steps never stretch to the next tile.
+    const corners = [[0, 0], [1, 0], [0, 1], [1, 1]];
+    const triangles = [[0, 2, 1, 2, 3, 1], [0, 3, 1, 0, 2, 3]];
+    let vertex = 0, fallback;
+    for (let z = 0; z < size; z++) {
+      for (let x = 0; x < size; x++) {
+        const planes = collisionPlanes(chunk, x, z);
+        if (!planes) fallback ??= fallbackGroundLevel(ground);
+        const order = triangles[Number(planes?.diagonal ?? false)];
+        for (const [i, corner] of order.entries()) {
+          const [dx, dz] = corners[corner];
+          const plane = i < 3 ? planes?.first : planes?.second;
+          const height = plane ? plane(dx, dz) : fallback;
+          positions[vertex * 3] = x + dx;
+          positions[vertex * 3 + 1] = height + .04;
+          positions[vertex * 3 + 2] = z + dz;
+          uv[vertex * 2] = (x + dx) / size;
+          uv[vertex * 2 + 1] = (z + dz) / size;
+          vertex++;
+        }
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
 
     const material = new THREE.ShaderMaterial({
       uniforms: {
@@ -160,7 +177,7 @@ const MapScene = (() => {
       vertexShader: `
         varying vec2 collisionUV;
         void main() {
-          collisionUV = vec2(uv.x, 1.0 - uv.y);
+          collisionUV = uv;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }
       `,
@@ -188,7 +205,7 @@ const MapScene = (() => {
       depthWrite: false
     });
     const overlay = new THREE.Mesh(geometry, material);
-    overlay.position.set(chunk.x + size / 2, 0, chunk.z + size / 2);
+    overlay.position.set(chunk.x, 0, chunk.z);
     overlay.renderOrder = 10;
     return overlay;
   }
@@ -383,7 +400,7 @@ const MapScene = (() => {
         const key = PropCollisions.key(chunk.x, chunk.z);
         const mask = collisionTexture(chunk.tiles);
         masksByChunk.set(key, mask);
-        collisionLayer.add(collisionSurface(chunk, terrainByChunk.get(key), mask));
+        collisionLayer.add(collisionSurface(chunk, terrainByChunk.get(key), mask, source.collisionPlanes));
       }
     }
 

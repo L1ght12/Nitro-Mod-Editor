@@ -5,6 +5,12 @@ const Rom = (() => {
   const names = { 427: "Alisopoli" };
   const archivePaths = { headers: "a/0/1/2", events: "a/1/2/6", matrix: "a/0/0/9", terrain: "a/0/0/8" };
   const chunkSize = 32;
+  // ARM9 overlay 36, as documented by pokebw2's b2_us and w2_us maps.
+  const heightTableAddresses = {
+    IREO: { load: 0x0217f600, normals: 0x021d2a04, offsets: 0x021d3174 },
+    IRDO: { load: 0x0217f640, normals: 0x021d2a38, offsets: 0x021d31a8 }
+  };
+  const normalTableSize = 0x76e, offsetTableSize = 0x1414;
 
   function check(condition, message = "I dati della ROM sono incompleti o in un formato inatteso.") {
     if (!condition) throw new Error(message);
@@ -17,6 +23,96 @@ const Rom = (() => {
   async function read(file, offset, length) {
     check(offset >= 0 && length >= 0 && offset + length <= file.size);
     return new DataView(await file.slice(offset, offset + length).arrayBuffer());
+  }
+
+  function decompressOverlay(view, expectedSize) {
+    const length = view.byteLength;
+    check(length >= 8);
+    const footer = view.getUint32(length - 8, true);
+    const headerSize = footer >>> 24, packedSize = footer & 0xffffff;
+    check(headerSize >= 8 && packedSize >= headerSize && packedSize <= length
+      && length + view.getUint32(length - 4, true) === expectedSize);
+    const bytes = new Uint8Array(expectedSize);
+    bytes.set(new Uint8Array(view.buffer, view.byteOffset, length));
+    const prefix = length - packedSize;
+    let readAt = length - headerSize, writeAt = expectedSize;
+    while (readAt > prefix) {
+      const flags = bytes[--readAt];
+      for (let bit = 128; bit && readAt > prefix; bit >>= 1) {
+        if (flags & bit) {
+          check(readAt - prefix >= 2);
+          const high = bytes[--readAt], low = bytes[--readAt];
+          const count = (high >>> 4) + 3;
+          const distance = ((high & 15) * 256 + low) + 3;
+          check(writeAt - count >= readAt && writeAt + distance <= expectedSize);
+          for (let i = 0; i < count; i++) {
+            writeAt--;
+            bytes[writeAt] = bytes[writeAt + distance];
+          }
+        } else {
+          check(writeAt >= readAt);
+          bytes[--writeAt] = bytes[--readAt];
+        }
+      }
+    }
+    check(writeAt === prefix);
+    return new DataView(bytes.buffer);
+  }
+
+  async function loadHeightTables(file, header, fat, code) {
+    const length = header.getUint32(0x54, true);
+    if (!length || length % 32 || length > 65536) return null;
+    const entries = await read(file, header.getUint32(0x50, true), length);
+    const addresses = heightTableAddresses[code];
+    for (let at = 0; at < length; at += 32) {
+      if (entries.getUint32(at, true) !== 36) continue;
+      const load = entries.getUint32(at + 4, true);
+      if (load !== addresses.load) return null;
+      const size = entries.getUint32(at + 8, true);
+      const flags = entries.getUint32(at + 28, true);
+      const fileEntry = entries.getUint32(at + 24, true) * 8;
+      check(fileEntry + 8 <= fat.byteLength && size <= 2 ** 20);
+      const start = fat.getUint32(fileEntry, true), end = fat.getUint32(fileEntry + 4, true);
+      const compressed = Boolean(flags & 0x01000000);
+      const storedSize = compressed ? flags & 0xffffff : size;
+      check(storedSize <= size && start + storedSize <= end);
+      const stored = await read(file, start, storedSize);
+      const data = compressed ? decompressOverlay(stored, size) : stored;
+      const normals = addresses.normals - load, offsets = addresses.offsets - load;
+      check(normals + normalTableSize <= data.byteLength && offsets + offsetTableSize <= data.byteLength);
+      return { data, normals, offsets };
+    }
+    return null;
+  }
+
+  function collisionPlanes(view, tables, x, z) {
+    if (!view || !tables) return null;
+    const terrain = view.getUint32(8, true);
+    const offset = terrain + 4 + 8 * (z * chunkSize + x);
+    const planar = (normal, height) => {
+      if (normal * 6 + 6 > normalTableSize || height * 4 + 4 > offsetTableSize) return null;
+      const at = tables.normals + normal * 6;
+      const nx = tables.data.getInt16(at, true), ny = tables.data.getInt16(at + 2, true);
+      const nz = -tables.data.getInt16(at + 4, true);
+      const magnitude = Math.hypot(nx, ny, nz);
+      if (ny <= 0 || magnitude < 4092 || magnitude > 4100) return null;
+      const d = tables.data.getInt32(tables.offsets + height * 4, true) / 16;
+      const center = chunkSize / 2;
+      return (dx, dz) => -(d + nx * (x + dx - center) + nz * (z + dz - center)) / ny;
+    };
+    const shape = view.getUint16(offset, true);
+    const height = view.getUint16(offset + 2, true);
+    if ((shape & 3) === 2) {
+      // The first terrain section ends at the props in WB or the second layer in GC.
+      const end = view.getUint32(12, true);
+      const split = terrain + 4 + 8 * (chunkSize ** 2 + height);
+      if (split + 8 > end || split + 8 > view.byteLength) return null;
+      const first = planar(view.getUint16(split, true) >>> 2, view.getUint16(split + 4, true));
+      const second = planar(view.getUint16(split + 2, true), view.getUint16(split + 6, true));
+      return first && second ? { first, second, diagonal: Boolean(view.getUint32(offset + 4, true) >>> 31) } : null;
+    }
+    const first = (shape & 3) === 0 ? planar(shape >>> 2, height) : () => 0;
+    return first ? { first, second: first, diagonal: false } : null;
   }
 
   function fileId(fnt, path) {
@@ -166,7 +262,7 @@ const Rom = (() => {
   }
 
   async function open(file) {
-    const header = await read(file, 0, 0x50);
+    const header = await read(file, 0, 0x58);
     const code = ascii(header, 0x0c, 4);
     check(Object.hasOwn(games, code), "Scegli una ROM .nds di Nero 2 (IREO) o Bianco 2 (IRDO).");
     const fntLength = header.getUint32(0x44, true);
@@ -261,12 +357,13 @@ const Rom = (() => {
             return null;
           }
         };
-        const [textures, propTextures, props, camera, config] = await Promise.all([
+        const [textures, propTextures, props, camera, config, heightTables] = await Promise.all([
           optional("a/0/1/4", textureId, 5 * 2 ** 20),
           optional(exterior ? "a/1/7/4" : "a/1/7/5", bundleId, 5 * 2 ** 20),
           optional(exterior ? "a/2/2/5" : "a/2/2/6", bundleId, 12 * 2 ** 20),
           optional("a/0/5/9", 0, 128 * 44),
-          optional("a/0/4/7", 0, 256 * 1024)
+          optional("a/0/4/7", 0, 256 * 1024),
+          loadHeightTables(file, header, fat, code).catch(() => null)
         ]);
         const chunks = zone.chunks.filter(chunk => chunk.sceneBytes)
           .map(chunk => ({ x: chunk.x, z: chunk.z, data: chunk.sceneBytes, tiles: chunk.tiles }));
@@ -286,7 +383,10 @@ const Rom = (() => {
           const data = await byModel.get(resource);
           return data ? { data, size, controller } : null;
         }
-        return { textures, propTextures, props, camera, chunks, character };
+        return {
+          textures, propTextures, props, camera, chunks, character,
+          collisionPlanes: (chunk, x, z) => collisionPlanes(chunk.sceneBytes, heightTables, x, z)
+        };
       }
     };
   }
