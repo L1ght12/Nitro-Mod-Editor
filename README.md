@@ -54,6 +54,8 @@ arancioni sono i blocchi collegati al modello selezionato. L'editor cerca
 le caselle bloccate della ROM lungo la sezione alla base del modello e
 delle sue parti, come una porta separata. Quando la sezione del corpo
 principale rimane aperta, usa il contorno convesso come stima.
+Le sporgenze entro 1/128 di casella oltre una linea della griglia vengono
+ignorate nell'abbinamento.
 Le caselle rivendicate da più modelli restano rosse.
 Puoi trascinare il modello o usare le frecce e passare a **Vista griglia**
 per controllare le caselle liberate e quelle spostate, anche sotto gli

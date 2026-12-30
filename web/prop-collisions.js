@@ -2,6 +2,7 @@
 
 const PropCollisions = (() => {
   const epsilon = 1e-6;
+  const cellEdgeTolerance = 1 / 128;
   const key = (x, z) => `${x}:${z}`;
   const turn = (a, b, x, z) => (b.x - a.x) * (z - a.z) - (b.z - a.z) * (x - a.x);
 
@@ -113,7 +114,8 @@ const PropCollisions = (() => {
   function crossesCell(a, b, x, z) {
     let near = 0, far = 1;
     for (const [start, end, lower] of [[a.x, b.x, x], [a.z, b.z, z]]) {
-      const lo = lower + epsilon, hi = lower + 1 - epsilon;
+      // Ignore slivers that only cross a grid line by the edge tolerance.
+      const lo = lower + cellEdgeTolerance, hi = lower + 1 - cellEdgeTolerance;
       const delta = end - start;
       if (Math.abs(delta) <= epsilon) {
         if (start <= lo || start >= hi) return false;
@@ -138,8 +140,8 @@ const PropCollisions = (() => {
         maxZ = Math.max(maxZ, z);
       }
     }
-    const x0 = Math.floor(minX + epsilon), x1 = Math.ceil(maxX - epsilon);
-    const z0 = Math.floor(minZ + epsilon), z1 = Math.ceil(maxZ - epsilon);
+    const x0 = Math.floor(minX + cellEdgeTolerance), x1 = Math.ceil(maxX - cellEdgeTolerance);
+    const z0 = Math.floor(minZ + cellEdgeTolerance), z1 = Math.ceil(maxZ - cellEdgeTolerance);
     if (x0 < bounds.x0 || x1 > bounds.x1 || z0 < bounds.z0 || z1 > bounds.z1) return;
     const edges = polygons.flatMap(edgesOf);
     for (let z = z0; z < z1; z++) {
